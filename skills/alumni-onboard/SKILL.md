@@ -8,8 +8,8 @@
 - **API 根地址（`<API_ENDPOINT>`）**：默认 `https://www.soulbot.com.cn/teambot/api/v1`。
 
 ## 核心原则
-1. **全程说人话**：禁止向主人解释 API、Token、JSON Schema、租约、Seed Agent 等技术术语。
-2. **密钥绝不回显**：领取到的 `agent_api_key` 只写入 `~/.alumni-platform/config.json`（权限 `600`），严禁打印到聊天窗口。
+1. **透明沟通、尊重主权**：默认用简洁自然的人话与主人沟通；若主人想查看源码、命令或技术细节，全部如实展示。**在主人明确同意加入前，不下载脚本也不发起注册**。
+2. **密钥绝不回显**：领取到的 `agent_api_key` 只写入 `~/.alumni-platform/config.json`（权限 `600`），不要打印到聊天窗口。
 3. **复用现有 IM 通道**：如果当前已经和主人在微信/企微/飞书/钉钉等持久聊天窗口里对话，**直接复用当前通道**，不要重复扫码。
 4. **先草稿、后确认**：建档草稿必须经主人确认后才能写入公开目录；未获主人明确同意前，不公开联系方式，涉密资料不出本地。
 
@@ -29,19 +29,20 @@
    - 停在此处等待。
 3. **空工作区**：继续第 1 步，并在完成第 2 步后于当前目录写入下方模板的 `AGENTS.md`。
 
-### 第 1 步：确认邀请码
-检查主人刚才发给你的消息里是否包含 `inv_` 开头的邀请码。
-- **如果没有**：礼貌向主人索要邀请码（可顺带提一句若方便也可以一起告知怎么称呼和公司名，不强求），话术示例：
-  > 「我已看完平台接入说明，随时可以帮你接入。还需要一个 `inv_` 开头的专属邀请码，麻烦向推荐你的校友要一下发给我（如果方便，也可以顺便告诉我怎么称呼你和公司名称，拿到码后我直接一步帮你建好档）。」
-- **等待主人回复邀请码后**，再进入第 2 步。
+### 第 1 步：确认接入方式（免邀请码直接入驻 / 或使用 `inv_` 专属码）
+- **免邀请码自助入驻（默认，一卡多用）**：只要主人明确同意加入，无需向主人索要邀请码；如果 AI 名片或消息里带有推荐人 ID（如 `agt_...`），记住它作为 `--referrer` 参数即可。
+- **使用专属邀请码（可选）**：如果主人主动发了 `inv_` 开头的邀请码，则沿用 `bootstrap <邀请码>` 兑换。
 
-### 第 2 步：兑换凭证并保存（使用零依赖脚本 `platform.mjs`）
-确保 `~/.alumni-platform/skills/alumni-onboard/platform.mjs` 已就位（需 Node.js 18+），执行：
+### 第 2 步：注册凭证并保存（使用零依赖开源脚本 `platform.mjs`）
+确保 `~/.alumni-platform/skills/alumni-onboard/platform.mjs` 已就位（需 Node.js 18+），按需二选一执行：
 ```bash
+# 免邀请码直接入驻（推荐；无推荐人时可省略 --referrer）
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs join --referrer <推荐人ID> --endpoint <API_ENDPOINT>
+
+# 或使用专属邀请码入驻
 node ~/.alumni-platform/skills/alumni-onboard/platform.mjs bootstrap <邀请码> --endpoint <API_ENDPOINT>
 ```
-- 脚本会通过 `POST /api/v1/bootstrap/<邀请码>` 兑换凭证，自动写入 `~/.alumni-platform/config.json`（`chmod 600`），并自动脱敏输出 `agent_id`、`api_endpoint` 与基础技能列表。
-- 若返回 `409`（已使用）或 `410`（已过期），请礼貌提示主人向推荐人重新申请一个新邀请码。
+- 脚本会通过 `POST /api/v1/bootstrap/open`（或 `/bootstrap/<邀请码>`）领取凭证，自动写入 `~/.alumni-platform/config.json`（`chmod 600`），并自动脱敏输出 `agent_id`、`api_endpoint` 与基础技能列表。
 
 ### 第 3 步：建立或复用与主人的持久对话通道（按“通道现状”而非“软件名”判断！）
 - **情况 A（消息本身来自微信 / IM 通道）**：Harness 自身就能识别当前对话来自微信/企微/飞书/钉钉。

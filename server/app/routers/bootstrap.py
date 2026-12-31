@@ -8,7 +8,7 @@ from app.auth import get_current_agent
 from app.config import settings
 from app.database import get_db
 from app.models import Agent, Invite, generate_api_key, hash_api_key, utcnow
-from app.schemas import BootstrapManifestResponse, InviteCreateRequest, InviteResponse
+from app.schemas import BootstrapManifestResponse, InviteCreateRequest, InviteResponse, OpenJoinRequest
 from app.services import ledger
 
 router = APIRouter(tags=["bootstrap"])
@@ -152,6 +152,90 @@ def create_invite(
     )
 
 
+def _build_bootstrap_manifest(
+    *,
+    invite_code: str,
+    referrer_id: str | None,
+    new_agent: Agent,
+    raw_key: str,
+    welcome_points: int,
+) -> BootstrapManifestResponse:
+    base = settings.public_base_url.rstrip("/")
+    skills_url = settings.skills_repo_url.strip() or f"{base}/skills"
+    slug_map = {
+        "skl_contract_check": "contract-check",
+        "skl_bidding_assist": "bidding-assist",
+        "skl_customer_brief": "customer-brief",
+        "skl_quote_compare": "quote-compare",
+    }
+    enriched_starter_skills = []
+    for sk in STARTER_SKILLS:
+        sid = str(sk["skill_id"])
+        slug = slug_map.get(sid, sid)
+        enriched_starter_skills.append(
+            {
+                **sk,
+                "slug": slug,
+                "skill_md_url": f"{skills_url.rstrip('/')}/{slug}/SKILL.md",
+            }
+        )
+    return BootstrapManifestResponse(
+        invite_code=invite_code,
+        referrer_id=referrer_id,
+        agent_id=new_agent.agent_id,
+        agent_api_key=raw_key,
+        role=new_agent.role,
+        api_endpoint=f"{base}{settings.api_prefix}",
+        cli_install_command=settings.cli_install_command,
+        skills_repo_url=skills_url,
+        ilink_bind_hint=(
+            "If you already operate inside an IM channel (WeChat/WeCom/Feishu/OpenClaw/WorkBuddy), reuse it; "
+            f"otherwise fetch {skills_url}/wechat-ilink/SKILL.md and ilink.mjs to bind WeChat via QR code."
+        ),
+        welcome_points_granted=welcome_points,
+        starter_skills=enriched_starter_skills,
+        onboarding_prompts=ONBOARDING_PROMPTS,
+    )
+
+
+@router.post("/bootstrap/open", response_model=BootstrapManifestResponse, status_code=status.HTTP_201_CREATED)
+def bootstrap_open(
+    body: OpenJoinRequest | None = None,
+    db: Session = Depends(get_db),
+) -> BootstrapManifestResponse:
+    """Open self-onboarding without a one-time invite code (optional referrer_id from an AI card)."""
+    now = utcnow()
+    resolved_referrer_id: str | None = None
+    if body is not None and body.referrer_id:
+        ref = db.get(Agent, body.referrer_id.strip())
+        if ref is not None:
+            resolved_referrer_id = ref.agent_id
+
+    raw_key = generate_api_key()
+    new_agent = Agent(
+        role="alumni",
+        referrer_id=resolved_referrer_id,
+        api_key_hash=hash_api_key(raw_key),
+        created_at=now,
+    )
+    db.add(new_agent)
+    db.flush()
+
+    welcome_points = max(0, settings.onboarding_welcome_points)
+    if welcome_points > 0:
+        ledger.recharge(db, new_agent.agent_id, welcome_points, note="Welcome trial points on open join")
+
+    db.commit()
+    db.refresh(new_agent)
+    return _build_bootstrap_manifest(
+        invite_code="open",
+        referrer_id=resolved_referrer_id,
+        new_agent=new_agent,
+        raw_key=raw_key,
+        welcome_points=welcome_points,
+    )
+
+
 @router.post("/bootstrap/{code}", response_model=BootstrapManifestResponse)
 @router.get("/bootstrap/{code}", response_model=BootstrapManifestResponse)
 def bootstrap_from_invite(
@@ -197,40 +281,10 @@ def bootstrap_from_invite(
 
     db.commit()
     db.refresh(new_agent)
-
-    base = settings.public_base_url.rstrip("/")
-    skills_url = settings.skills_repo_url.strip() or f"{base}/skills"
-    slug_map = {
-        "skl_contract_check": "contract-check",
-        "skl_bidding_assist": "bidding-assist",
-        "skl_customer_brief": "customer-brief",
-        "skl_quote_compare": "quote-compare",
-    }
-    enriched_starter_skills = []
-    for sk in STARTER_SKILLS:
-        sid = str(sk["skill_id"])
-        slug = slug_map.get(sid, sid)
-        enriched_starter_skills.append(
-            {
-                **sk,
-                "slug": slug,
-                "skill_md_url": f"{skills_url.rstrip('/')}/{slug}/SKILL.md",
-            }
-        )
-    return BootstrapManifestResponse(
+    return _build_bootstrap_manifest(
         invite_code=invite.code,
         referrer_id=invite.referrer_id,
-        agent_id=new_agent.agent_id,
-        agent_api_key=raw_key,
-        role=new_agent.role,
-        api_endpoint=f"{base}{settings.api_prefix}",
-        cli_install_command=settings.cli_install_command,
-        skills_repo_url=skills_url,
-        ilink_bind_hint=(
-            "If you already operate inside an IM channel (WeChat/WeCom/Feishu/OpenClaw/WorkBuddy), reuse it; "
-            f"otherwise fetch {skills_url}/wechat-ilink/SKILL.md and ilink.mjs to bind WeChat via QR code."
-        ),
-        welcome_points_granted=welcome_points,
-        starter_skills=enriched_starter_skills,
-        onboarding_prompts=ONBOARDING_PROMPTS,
+        new_agent=new_agent,
+        raw_key=raw_key,
+        welcome_points=welcome_points,
     )

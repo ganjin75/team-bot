@@ -96,9 +96,14 @@ class CapabilityVerifyRequest(BaseModel):
     review_note: str = Field(default="", max_length=2000)
 
 
+class OpenJoinRequest(BaseModel):
+    referrer_id: str | None = Field(default=None, max_length=64)
+    note: str = Field(default="", max_length=200)
+
+
 class BootstrapManifestResponse(BaseModel):
     invite_code: str
-    referrer_id: str
+    referrer_id: str | None = None
     agent_id: str
     agent_api_key: str
     role: AgentRole

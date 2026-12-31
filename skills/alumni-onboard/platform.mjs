@@ -275,6 +275,7 @@ async function main() {
     console.log([
       'Usage: node platform.mjs <command> [options]',
       'Commands:',
+      '  join [--referrer <agent_id>] [--endpoint <url>] Open self-onboarding (no invite code required)',
       '  bootstrap <invite_code> [--endpoint <url>]   Redeem invite via POST and save config (0600)',
       '  me                                           Show current agent profile',
       '  agents [--q <kw>] [--region <r>] [--industry <code>]  Search alumni directory (compact summary)',
@@ -307,6 +308,33 @@ async function main() {
       '  wait-status                                  Check if a wait-any/wait-next poller is already running',
       '  call <METHOD> <PATH> [JSON_BODY]             Generic authenticated API call',
     ].join('\n'));
+    return;
+  }
+
+  if (cmd === 'join') {
+    const body = {};
+    if (opts.referrer) body.referrer_id = String(opts.referrer).trim();
+    if (opts.note) body.note = String(opts.note).trim();
+    const manifest = await apiRequest({
+      endpoint,
+      method: 'POST',
+      path: '/bootstrap/open',
+      body,
+      auth: false,
+    });
+    const backupPath = saveConfig(configPath, {
+      apiEndpoint: manifest.api_endpoint || endpoint,
+      agentId: manifest.agent_id,
+      apiKey: manifest.agent_api_key,
+      role: manifest.role,
+      skillsRepoUrl: manifest.skills_repo_url,
+    });
+    const redacted = { ...manifest, agent_api_key: '[SAVED_TO_CONFIG_600]' };
+    console.log(JSON.stringify({
+      saved_config: configPath,
+      ...(backupPath ? { previous_config_backup: backupPath } : {}),
+      manifest: redacted,
+    }, null, 2));
     return;
   }
 

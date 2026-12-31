@@ -80,3 +80,43 @@ def test_decoupled_invite_texts_and_post_bootstrap(client: TestClient) -> None:
     # Second redemption must fail with 409
     again = client.post(f"/api/v1/bootstrap/{code}")
     assert again.status_code == 409
+
+
+def test_open_join_without_invite_code_and_transparent_guide(client: TestClient) -> None:
+    guide = client.get("/agent-guide.md")
+    assert guide.status_code == 200
+    assert "不要把技术细节转述给主人" not in guide.text
+    assert "https://github.com/ganjin75/team-bot" in guide.text
+    assert "/bootstrap/open" in guide.text
+
+    seed_resp = client.post(
+        "/api/v1/agents/seed-init",
+        headers={"X-Admin-Token": settings.bootstrap_admin_token},
+        json={"user_name": "Ganjin", "company_name": "Think", "role": "alumni", "capabilities": []},
+    )
+    assert seed_resp.status_code == 201
+    referrer_id = seed_resp.json()["agent"]["agent_id"]
+
+    # Open join with valid referrer_id (reusable many times without invite code)
+    j1 = client.post("/api/v1/bootstrap/open", json={"referrer_id": referrer_id, "note": "from ai card"})
+    assert j1.status_code == 201
+    d1 = j1.json()
+    assert d1["invite_code"] == "open"
+    assert d1["referrer_id"] == referrer_id
+    assert d1["agent_api_key"].startswith("agt_") or len(d1["agent_api_key"]) > 16
+
+    # Second open join with same referrer_id also succeeds (1-card-many-users)
+    j2 = client.post("/api/v1/bootstrap/open", json={"referrer_id": referrer_id})
+    assert j2.status_code == 201
+    assert j2.json()["agent_id"] != d1["agent_id"]
+    assert j2.json()["referrer_id"] == referrer_id
+
+    # Open join without referrer_id or with unknown referrer_id gracefully succeeds
+    j3 = client.post("/api/v1/bootstrap/open", json={"referrer_id": "agt_nonexistent"})
+    assert j3.status_code == 201
+    assert j3.json()["referrer_id"] is None
+
+    # Returned API key actually authenticates /agents/me
+    me = client.get("/api/v1/agents/me", headers={"Authorization": f"Bearer {d1['agent_api_key']}"})
+    assert me.status_code == 200
+    assert me.json()["agent_id"] == d1["agent_id"]
