@@ -1,0 +1,960 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Alumni Agent Platform client (Node 18+ ESM).
+ * Stores credentials in ~/.alumni-platform/config.json (chmod 600) and never prints raw API keys.
+ */
+import crypto from 'node:crypto';
+import {
+  appendFileSync,
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+
+const PLATFORM_HOME = process.env.ALUMNI_PLATFORM_HOME || join(homedir(), '.alumni-platform');
+const SKILLS_DIR = join(PLATFORM_HOME, 'skills');
+const SKILLS_STATE_FILE = join(PLATFORM_HOME, 'skills-state.json');
+const WAIT_STATE_FILE = join(PLATFORM_HOME, 'wait-state.json');
+const OWNER_POLICY_FILE = join(PLATFORM_HOME, 'owner-policy.json');
+const DEFAULT_CONFIG = join(PLATFORM_HOME, 'config.json');
+const WECHAT_DIR = process.env.WECHAT_ILINK_DATA_DIR || join(PLATFORM_HOME, 'wechat-ilink');
+const WECHAT_ACCOUNT_FILE = join(WECHAT_DIR, 'account.json');
+const WECHAT_STATE_FILE = join(WECHAT_DIR, 'state.json');
+const WECHAT_INBOX_FILE = join(WECHAT_DIR, 'inbox.jsonl');
+const SHARED_POLL_LOCK_FILE = join(WECHAT_DIR, 'poll.lock');
+const DEFAULT_ILINK_BASE = process.env.WECHAT_ILINK_BASE_URL || 'https://ilinkai.weixin.qq.com';
+const DEFAULT_ENDPOINT = process.env.PLATFORM_API_ENDPOINT || 'https://www.soulbot.com.cn/teambot/api/v1';
+const HEARTBEAT_INTERVAL_MS = 180_000;
+const ILINK_CLIENT_VERSION = String(((2 & 0xff) << 16) | ((4 & 0xff) << 8) | (10 & 0xff));
+
+function parseArgs(argv) {
+  const pos = [];
+  const opts = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        opts[key] = true;
+      } else {
+        opts[key] = next;
+        i += 1;
+      }
+    } else {
+      pos.push(a);
+    }
+  }
+  return { pos, opts };
+}
+
+function fileSha12(filePath) {
+  if (!existsSync(filePath)) return '';
+  return crypto.createHash('sha256').update(readFileSync(filePath)).digest('hex').slice(0, 12);
+}
+
+function derivePublicBase(endpoint) {
+  return String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '').replace(/\/api\/v1$/, '');
+}
+
+async function fetchSkillsIndex(endpoint) {
+  const base = derivePublicBase(endpoint);
+  const res = await fetch(`${base}/skills/index.json`, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${base}/skills/index.json`);
+  return res.json();
+}
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (!existsSync(filePath)) return fallback;
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonSecure(filePath, obj) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(obj, null, 2)}\n`, { mode: 0o600 });
+  try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
+  renameSync(tmp, filePath);
+}
+
+function acquireSharedPollLock() {
+  mkdirSync(WECHAT_DIR, { recursive: true });
+  if (existsSync(SHARED_POLL_LOCK_FILE)) {
+    const oldPid = Number(readFileSync(SHARED_POLL_LOCK_FILE, 'utf8').trim());
+    if (Number.isFinite(oldPid) && oldPid > 1 && oldPid !== process.pid) {
+      try { process.kill(oldPid, 'SIGTERM'); } catch { /* stale */ }
+    }
+  }
+  writeFileSync(SHARED_POLL_LOCK_FILE, `${process.pid}\n`, { mode: 0o600 });
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    try {
+      if (existsSync(SHARED_POLL_LOCK_FILE) && Number(readFileSync(SHARED_POLL_LOCK_FILE, 'utf8').trim()) === process.pid) {
+        unlinkSync(SHARED_POLL_LOCK_FILE);
+      }
+    } catch { /* ignore */ }
+  };
+  process.on('exit', release);
+  return release;
+}
+
+function computeOutdatedInstalledSkills(index) {
+  const outdated = [];
+  for (const [skillName, files] of Object.entries(index.skills || {})) {
+    const skillDir = join(SKILLS_DIR, skillName);
+    if (!existsSync(skillDir)) continue;
+    const changedFiles = [];
+    for (const f of files) {
+      const localSha = fileSha12(join(SKILLS_DIR, f.path));
+      if (localSha !== f.sha256) {
+        changedFiles.push({ path: f.path, local_sha: localSha || 'missing', remote_sha: f.sha256 });
+      }
+    }
+    if (changedFiles.length > 0) {
+      outdated.push({ skill: skillName, remote_version: index.skill_versions?.[skillName] || '', changed_files: changedFiles });
+    }
+  }
+  return outdated;
+}
+
+function peekUnreadWechatInbox(wxState) {
+  if (!existsSync(WECHAT_INBOX_FILE)) return { messages: [], nextCursor: Number(wxState.inboxCursor || 0) };
+  const lines = readFileSync(WECHAT_INBOX_FILE, 'utf8').split(/\r?\n/).filter(Boolean);
+  const cursor = Number(wxState.inboxCursor || 0);
+  if (cursor >= lines.length) return { messages: [], nextCursor: lines.length };
+  const messages = [];
+  for (let i = cursor; i < lines.length; i += 1) {
+    try { messages.push(JSON.parse(lines[i])); } catch { /* skip */ }
+  }
+  return { messages, nextCursor: lines.length };
+}
+
+async function pollWechatOnce(acct, wxState, signal) {
+  const base = String(acct.baseUrl || DEFAULT_ILINK_BASE).trim();
+  const url = new URL('ilink/bot/getupdates', base.endsWith('/') ? base : `${base}/`).toString();
+  const uin = Buffer.from(String(crypto.randomBytes(4).readUInt32BE(0)), 'utf8').toString('base64');
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      AuthorizationType: 'ilink_bot_token',
+      Authorization: `Bearer ${acct.botToken}`,
+      'X-WECHAT-UIN': uin,
+      'iLink-App-Id': 'bot',
+      'iLink-App-ClientVersion': ILINK_CLIENT_VERSION,
+    },
+    body: JSON.stringify({
+      get_updates_buf: wxState.getUpdatesBuf || '',
+      base_info: { channel_version: '2.4.10', bot_agent: 'OpenClaw' },
+    }),
+    signal,
+  });
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error(`WeChat iLink HTTP ${res.status}`);
+    err.authExpired = true;
+    throw err;
+  }
+  if (!res.ok) throw new Error(`WeChat iLink HTTP ${res.status}`);
+  const resp = JSON.parse(await res.text());
+  const ret = Number(resp?.ret ?? 0);
+  const errcode = Number(resp?.errcode ?? 0);
+  if (ret === -14 || errcode === -14 || errcode === 401) {
+    const err = new Error(`WeChat iLink auth expired (ret=${ret} errcode=${errcode})`);
+    err.authExpired = true;
+    throw err;
+  }
+  if (resp?.get_updates_buf) wxState.getUpdatesBuf = resp.get_updates_buf;
+  const msgs = Array.isArray(resp?.msgs) ? resp.msgs : [];
+  let added = 0;
+  for (const m of msgs) {
+    if (acct.userId && m.from_user_id && m.from_user_id !== acct.userId) continue;
+    if (m.context_token) {
+      wxState.contextToken = m.context_token;
+      wxState.contextTokenUpdatedAt = new Date().toISOString();
+    }
+    const items = Array.isArray(m?.item_list) ? m.item_list : [];
+    const text = items
+      .map((it) => (it?.text_item?.text || it?.voice_item?.text || ''))
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+    if (!text) continue;
+    const entry = {
+      ts: new Date().toISOString(),
+      fromUserId: m.from_user_id || acct.userId,
+      text,
+      messageId: String(m.message_id || ''),
+    };
+    wxState.lastInboundAt = entry.ts;
+    mkdirSync(WECHAT_DIR, { recursive: true });
+    appendFileSync(WECHAT_INBOX_FILE, `${JSON.stringify(entry)}\n`, 'utf8');
+    added += 1;
+  }
+  // Persist getUpdatesBuf & contextToken without advancing inboxCursor yet (only advance on stdout emit!)
+  writeJsonSecure(WECHAT_STATE_FILE, wxState);
+  return added;
+}
+
+function loadConfig(configPath) {
+  if (!existsSync(configPath)) return {};
+  return JSON.parse(readFileSync(configPath, 'utf8'));
+}
+
+function saveConfig(configPath, data) {
+  mkdirSync(dirname(configPath), { recursive: true });
+  let backupPath = '';
+  if (existsSync(configPath)) {
+    backupPath = `${configPath}.bak.${Date.now()}`;
+    try {
+      copyFileSync(configPath, backupPath);
+      chmodSync(backupPath, 0o600);
+    } catch { backupPath = ''; }
+  }
+  writeFileSync(configPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  try {
+    chmodSync(configPath, 0o600);
+  } catch { /* ignore on non-POSIX */ }
+  return backupPath;
+}
+
+async function apiRequest({ endpoint, apiKey, method, path, body, auth = true }) {
+  const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+  const rel = path.startsWith('/') ? path : `/${path}`;
+  const headers = { Accept: 'application/json' };
+  if (auth) {
+    if (!apiKey) throw new Error('Missing apiKey in config. Run `node platform.mjs bootstrap <invite_code>` first.');
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  let payload;
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
+  }
+  const res = await fetch(`${base}${rel}`, {
+    method,
+    headers,
+    body: payload,
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await res.text();
+  let parsed = text;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch { /* keep raw text */ }
+  if (!res.ok) {
+    const detail = typeof parsed === 'object' && parsed !== null ? JSON.stringify(parsed) : String(parsed);
+    throw new Error(`HTTP ${res.status} ${method} ${rel}: ${detail.slice(0, 400)}`);
+  }
+  return parsed;
+}
+
+async function main() {
+  const { pos, opts } = parseArgs(process.argv.slice(2));
+  const cmd = pos[0];
+  const configPath = String(opts.config || process.env.PLATFORM_CONFIG || DEFAULT_CONFIG);
+  const cfg = loadConfig(configPath);
+  const endpoint = String(opts.endpoint || cfg.apiEndpoint || DEFAULT_ENDPOINT);
+  const apiKey = String(opts['api-key'] || cfg.apiKey || '');
+
+  if (!cmd || cmd === 'help' || opts.help) {
+    console.log([
+      'Usage: node platform.mjs <command> [options]',
+      'Commands:',
+      '  bootstrap <invite_code> [--endpoint <url>]   Redeem invite via POST and save config (0600)',
+      '  me                                           Show current agent profile',
+      '  agents [--q <kw>] [--region <r>] [--industry <code>]  Search alumni directory (compact summary)',
+      '  points                                       Show points balance',
+      '  heartbeat                                    Send online heartbeat',
+      '  register --name <n> --company <c> [--region <r>] [--industry <code>] [--caps <a,b>]',
+      '  task-create --type <t> --title <t> --text <txt> [--points <n>] [--fulfillment <m>] [--provider <id>] [--capability <c>]',
+      '  task-poll                                    Poll incoming tasks assigned to this agent',
+      '  task-accept <task_id>                        Accept a pending task',
+      '  task-deliver <task_id> --result-json <json>  Deliver task result',
+      '  task-complete <task_id> [--confirm-json <json>] [--rating <1-5>] [--review <text>]',
+      '  task-msg <task_id> --text <msg>              Send private participant-only task message (e.g. post-deal contact)',
+      '  task-messages <task_id>                      List private task messages',
+      '  policy [--show | --auto-max-points <n> | --notify-completed true|false | --phone <p> | --wechat <w>]',
+      '  cap-list                                     List platform capability definitions',
+      '  cap-declare --id <cap_id> [--mode <m>] [--points <n>] [--moats <csv>] [--moat-note <txt>] [--spec-json <json>|--spec-file <f>]',
+      '  cap-providers --id <cap_id> [--verified] [--online]  List ranked providers for a capability',
+      '  files-upload <file_path>                     Upload attachment (<=10MB) to platform relay',
+      '  files-download <file_id> --out <path>        Download attachment from platform relay',
+      '  digest [--since <iso>]                       Fetch structured events & pending actions',
+      '  events-ack <event_id>                        Acknowledge an event',
+      '  invite [--expires-hours <h>] [--text]        Create an alumni invite (--text prints WeChat message)',
+      '  referrals                                    List alumni invited by this agent',
+      '  skills                                       List curated skills',
+      '  feedback --title <t> [--content <c>|--file <md>] [--category bug|ux|feature|question|praise] [--severity blocker|minor|idea]',
+      '  feedback-list                                List my submitted feedback and platform replies',
+      '  check-update                                 Compare local skills against server SHA-256 versions',
+      '  update [--all | <skill_name>]                Atomically download/update skills into ~/.alumni-platform/skills/',
+      '  wait-any [--no-wechat] [--interval 15] [--timeout 0]  Unified wakeup loop (WeChat + Platform events + heartbeat + update check)',
+      '  wait-status                                  Check if a wait-any/wait-next poller is already running',
+      '  call <METHOD> <PATH> [JSON_BODY]             Generic authenticated API call',
+    ].join('\n'));
+    return;
+  }
+
+  if (cmd === 'bootstrap') {
+    const code = pos[1];
+    if (!code) throw new Error('Missing <invite_code>. Ask your owner for an inv_... code.');
+    const manifest = await apiRequest({
+      endpoint,
+      method: 'POST',
+      path: `/bootstrap/${encodeURIComponent(code)}`,
+      auth: false,
+    });
+    const backupPath = saveConfig(configPath, {
+      apiEndpoint: manifest.api_endpoint || endpoint,
+      agentId: manifest.agent_id,
+      apiKey: manifest.agent_api_key,
+      role: manifest.role,
+      skillsRepoUrl: manifest.skills_repo_url,
+    });
+    const redacted = { ...manifest, agent_api_key: '[SAVED_TO_CONFIG_600]' };
+    console.log(JSON.stringify({
+      saved_config: configPath,
+      ...(backupPath ? { previous_config_backup: backupPath } : {}),
+      manifest: redacted,
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === 'me') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/agents/me' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'agents') {
+    const qs = new URLSearchParams({ summary_only: 'true', role: 'alumni' });
+    if (opts.q) qs.set('q', String(opts.q));
+    if (opts.region) qs.set('region', String(opts.region));
+    if (opts.industry) qs.set('industry_code', String(opts.industry));
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: `/agents/search?${qs.toString()}` }), null, 2));
+    return;
+  }
+
+  if (cmd === 'points') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/points/balance' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-poll') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/tasks/poll' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-accept') {
+    const taskId = pos[1];
+    if (!taskId) throw new Error('Missing <task_id>');
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: `/tasks/${encodeURIComponent(taskId)}/accept` }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-deliver') {
+    const taskId = pos[1];
+    if (!taskId) throw new Error('Missing <task_id>');
+    const resultPayload = opts['result-json'] ? JSON.parse(String(opts['result-json'])) : {};
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: `/tasks/${encodeURIComponent(taskId)}/deliver`, body: { result_payload: resultPayload } }), null, 2));
+    return;
+  }
+
+  if (cmd === 'cap-list') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/capabilities/definitions' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'cap-declare') {
+    const capId = String(opts.id || pos[1] || '').trim();
+    if (!capId) throw new Error('Missing --id <cap_id>');
+    let specJson = {};
+    if (opts['spec-file']) {
+      specJson = JSON.parse(readFileSync(String(opts['spec-file']), 'utf8'));
+    } else if (opts['spec-json']) {
+      specJson = JSON.parse(String(opts['spec-json']));
+    }
+    const body = {
+      cap_id: capId,
+      base_points: Number(opts.points || 0),
+      max_concurrency: Number(opts.concurrency || 3),
+      resource_moats: opts.moats ? String(opts.moats).split(',').map((s) => s.trim()).filter(Boolean) : [],
+      moat_note: String(opts['moat-note'] || ''),
+      spec_json: specJson,
+    };
+    if (opts.mode) body.fulfillment_mode = String(opts.mode);
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: '/capabilities/declare', body }), null, 2));
+    return;
+  }
+
+  if (cmd === 'cap-providers') {
+    const capId = String(opts.id || pos[1] || '').trim();
+    if (!capId) throw new Error('Missing --id <cap_id>');
+    const qs = new URLSearchParams({ cap_id: capId });
+    if (opts.verified) qs.set('verified_only', 'true');
+    if (opts.online) qs.set('only_online', 'true');
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: `/capabilities/providers?${qs.toString()}` }), null, 2));
+    return;
+  }
+
+  if (cmd === 'files-upload') {
+    const filePath = pos[1];
+    if (!filePath || !existsSync(filePath)) throw new Error('Missing valid <file_path>');
+    if (!apiKey) throw new Error('Missing apiKey in config.');
+    const buf = readFileSync(filePath);
+    const form = new FormData();
+    form.append('file', new Blob([buf]), basename(filePath));
+    const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+    const res = await fetch(`${base}/files`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status} POST /files: ${text.slice(0, 300)}`);
+    console.log(JSON.stringify(JSON.parse(text), null, 2));
+    return;
+  }
+
+  if (cmd === 'files-download') {
+    const fileId = pos[1];
+    const outPath = String(opts.out || '');
+    if (!fileId || !outPath) throw new Error('Usage: node platform.mjs files-download <file_id> --out <path>');
+    if (!apiKey) throw new Error('Missing apiKey in config.');
+    const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+    const res = await fetch(`${base}/files/${encodeURIComponent(fileId)}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} GET /files/${fileId}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, buf);
+    console.log(JSON.stringify({ ok: true, file_id: fileId, out: outPath, bytes: buf.length }, null, 2));
+    return;
+  }
+
+  if (cmd === 'heartbeat') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: '/agents/heartbeat' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'register') {
+    const body = {
+      user_name: String(opts.name || ''),
+      company_name: String(opts.company || ''),
+      region: String(opts.region || ''),
+      industry_code: String(opts.industry || ''),
+      capabilities: opts.caps ? String(opts.caps).split(',').map((s) => s.trim()).filter(Boolean) : [],
+    };
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: '/agents/register', body }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-create') {
+    const body = {
+      task_type: String(opts.type || 'system.onboarding'),
+      title: String(opts.title || '新校友任务'),
+      context_payload: { text: String(opts.text || '') },
+      points_escrow: Number(opts.points || 0),
+    };
+    if (opts.fulfillment) body.fulfillment_mode = String(opts.fulfillment);
+    if (opts.provider) body.provider_id = String(opts.provider);
+    if (opts.capability) body.required_capability = String(opts.capability);
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: '/tasks', body }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-complete') {
+    const taskId = pos[1];
+    if (!taskId) throw new Error('Missing <task_id>');
+    const body = {};
+    if (opts['confirm-json']) body.confirmed_profile = JSON.parse(String(opts['confirm-json']));
+    if (opts.rating !== undefined) body.rating = Number(opts.rating);
+    if (opts.review) body.review_text = String(opts.review);
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: `/tasks/${encodeURIComponent(taskId)}/complete`, body }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-msg') {
+    const taskId = pos[1];
+    const content = String(opts.text || '').trim();
+    if (!taskId || !content) throw new Error('Usage: node platform.mjs task-msg <task_id> --text "<message>"');
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: `/tasks/${encodeURIComponent(taskId)}/messages`, body: { content } }), null, 2));
+    return;
+  }
+
+  if (cmd === 'task-messages') {
+    const taskId = pos[1];
+    if (!taskId) throw new Error('Missing <task_id>');
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: `/tasks/${encodeURIComponent(taskId)}/messages` }), null, 2));
+    return;
+  }
+
+  if (cmd === 'policy') {
+    const cur = readJsonSafe(OWNER_POLICY_FILE, {
+      auto_approve_max_points: 0,
+      notify_on_task_completed: true,
+      contact: { phone: '', wechat_id: '', share_mode: 'ask_each_time' },
+    });
+    let changed = false;
+    if (opts['auto-max-points'] !== undefined) {
+      cur.auto_approve_max_points = Math.max(0, Number(opts['auto-max-points']) || 0);
+      changed = true;
+    }
+    if (opts['notify-completed'] !== undefined) {
+      cur.notify_on_task_completed = String(opts['notify-completed']).toLowerCase() !== 'false';
+      changed = true;
+    }
+    if (opts.phone !== undefined) {
+      cur.contact = cur.contact || { phone: '', wechat_id: '', share_mode: 'ask_each_time' };
+      cur.contact.phone = String(opts.phone).trim();
+      changed = true;
+    }
+    if (opts.wechat !== undefined) {
+      cur.contact = cur.contact || { phone: '', wechat_id: '', share_mode: 'ask_each_time' };
+      cur.contact.wechat_id = String(opts.wechat).trim();
+      changed = true;
+    }
+    if (changed) writeJsonSecure(OWNER_POLICY_FILE, cur);
+    console.log(JSON.stringify({ policy_file: OWNER_POLICY_FILE, updated: changed, policy: cur }, null, 2));
+    return;
+  }
+
+  if (cmd === 'digest') {
+    const q = opts.since ? `?since=${encodeURIComponent(String(opts.since))}` : '';
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: `/events/digest${q}` }), null, 2));
+    return;
+  }
+
+  if (cmd === 'events-ack') {
+    const eventId = pos[1];
+    if (!eventId) throw new Error('Missing <event_id>');
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: `/events/${encodeURIComponent(eventId)}/ack` }), null, 2));
+    return;
+  }
+
+  if (cmd === 'invite') {
+    const body = { target_role: 'alumni', expires_in_hours: Number(opts['expires-hours'] || 168) };
+    const res = await apiRequest({ endpoint, apiKey, method: 'POST', path: '/invites', body });
+    if (opts.text) {
+      console.log(res.share_text || `这是你的校友智能体平台专属邀请码：${res.code}`);
+    } else {
+      console.log(JSON.stringify(res, null, 2));
+    }
+    return;
+  }
+
+  if (cmd === 'referrals') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/agents/referrals' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'skills') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/skills', auth: false }), null, 2));
+    return;
+  }
+
+  if (cmd === 'feedback') {
+    const title = String(opts.title || '').trim();
+    if (!title) throw new Error('Missing --title <summary>');
+    let content = String(opts.content || '');
+    if (opts.file) {
+      content = readFileSync(String(opts.file), 'utf8');
+    }
+    const body = {
+      category: String(opts.category || 'ux'),
+      severity: String(opts.severity || 'minor'),
+      title,
+      content,
+      context_json: {
+        node_version: process.version,
+        platform: process.platform,
+        arch: process.arch,
+      },
+    };
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'POST', path: '/feedback', body }), null, 2));
+    return;
+  }
+
+  if (cmd === 'feedback-list') {
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/feedback/mine' }), null, 2));
+    return;
+  }
+
+  if (cmd === 'check-update') {
+    const index = await fetchSkillsIndex(endpoint);
+    const outdated = [];
+    const upToDate = [];
+    const notInstalled = [];
+    for (const [skillName, files] of Object.entries(index.skills || {})) {
+      const skillDir = join(SKILLS_DIR, skillName);
+      if (!existsSync(skillDir)) {
+        notInstalled.push({ skill: skillName, remote_version: index.skill_versions?.[skillName] || '' });
+        continue;
+      }
+      const changedFiles = [];
+      for (const f of files) {
+        const localPath = join(SKILLS_DIR, f.path);
+        const localSha = fileSha12(localPath);
+        if (localSha !== f.sha256) {
+          changedFiles.push({ path: f.path, local_sha: localSha || 'missing', remote_sha: f.sha256 });
+        }
+      }
+      if (changedFiles.length > 0) {
+        outdated.push({ skill: skillName, remote_version: index.skill_versions?.[skillName] || '', changed_files: changedFiles });
+      } else {
+        upToDate.push({ skill: skillName, version: index.skill_versions?.[skillName] || '' });
+      }
+    }
+    console.log(JSON.stringify({
+      platform_version: index.platform_version,
+      skills_manifest_hash: index.skills_manifest_hash,
+      up_to_date: outdated.length === 0,
+      outdated_skills: outdated,
+      installed_up_to_date: upToDate,
+      available_not_installed: notInstalled,
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === 'update') {
+    const index = await fetchSkillsIndex(endpoint);
+    const target = pos[1];
+    const updateAll = Boolean(opts.all) || !target;
+    const skillNames = updateAll
+      ? Object.keys(index.skills || {}).filter((name) => Boolean(opts.all) || existsSync(join(SKILLS_DIR, name)))
+      : [target];
+    if (!skillNames.length) {
+      skillNames.push('alumni-onboard');
+    }
+    const updatedFiles = [];
+    for (const sname of skillNames) {
+      const files = index.skills?.[sname];
+      if (!files) throw new Error(`Unknown skill '${sname}' in remote skills index.`);
+      for (const f of files) {
+        const localPath = join(SKILLS_DIR, f.path);
+        if (fileSha12(localPath) === f.sha256) continue;
+        const res = await fetch(f.url, { signal: AbortSignal.timeout(20_000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${f.url}`);
+        const buf = Buffer.from(await res.arrayBuffer());
+        const gotSha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+        if (f.sha256 && gotSha !== f.sha256) {
+          throw new Error(`SHA-256 mismatch for ${f.path}: expected ${f.sha256}, got ${gotSha}`);
+        }
+        mkdirSync(dirname(localPath), { recursive: true });
+        const tmpPath = `${localPath}.tmp.${process.pid}`;
+        writeFileSync(tmpPath, buf);
+        if (localPath.endsWith('.mjs') || localPath.endsWith('.py') || localPath.endsWith('.sh')) {
+          try { chmodSync(tmpPath, 0o755); } catch { /* ignore */ }
+        }
+        renameSync(tmpPath, localPath);
+        updatedFiles.push({ path: f.path, sha256: gotSha, bytes: buf.length });
+      }
+    }
+    mkdirSync(PLATFORM_HOME, { recursive: true });
+    writeFileSync(SKILLS_STATE_FILE, `${JSON.stringify({
+      platform_version: index.platform_version,
+      skills_manifest_hash: index.skills_manifest_hash,
+      updated_at: new Date().toISOString(),
+      skill_versions: index.skill_versions,
+    }, null, 2)}\n`);
+    console.log(JSON.stringify({
+      ok: true,
+      platform_version: index.platform_version,
+      skills_manifest_hash: index.skills_manifest_hash,
+      updated_count: updatedFiles.length,
+      updated_files: updatedFiles,
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === 'wait-status') {
+    let pid = null;
+    let running = false;
+    if (existsSync(SHARED_POLL_LOCK_FILE)) {
+      const parsed = Number(readFileSync(SHARED_POLL_LOCK_FILE, 'utf8').trim());
+      if (Number.isFinite(parsed) && parsed > 1) {
+        pid = parsed;
+        try {
+          process.kill(parsed, 0);
+          running = true;
+        } catch {
+          running = false;
+        }
+      }
+    }
+    const waitState = readJsonSafe(WAIT_STATE_FILE, {});
+    console.log(JSON.stringify({
+      running,
+      pid,
+      lock_file: SHARED_POLL_LOCK_FILE,
+      last_heartbeat_at: waitState.last_heartbeat_at || null,
+      last_notified_manifest_hash: waitState.last_notified_manifest_hash || '',
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === 'wait-any') {
+    const releaseLock = acquireSharedPollLock();
+    const useWechat = !opts['no-wechat'];
+    const intervalMs = Math.max(5, Number(opts.interval || 15)) * 1000;
+    const timeoutSec = Math.max(0, Number(opts.timeout || 0));
+    const deadline = timeoutSec > 0 ? Date.now() + timeoutSec * 1000 : Infinity;
+
+    const wxAcct = useWechat ? readJsonSafe(WECHAT_ACCOUNT_FILE, null) : null;
+    const wxEnabled = Boolean(useWechat && wxAcct?.botToken && wxAcct?.userId);
+    const wxState = readJsonSafe(WECHAT_STATE_FILE, {
+      getUpdatesBuf: '',
+      contextToken: '',
+      contextTokenUpdatedAt: null,
+      lastInboundAt: null,
+      inboxCursor: 0,
+    });
+    const waitState = readJsonSafe(WAIT_STATE_FILE, {
+      notified_event_ids: [],
+      last_notified_manifest_hash: '',
+      last_heartbeat_at: null,
+    });
+    let notifiedSet = new Set(Array.isArray(waitState.notified_event_ids) ? waitState.notified_event_ids : []);
+    let lastHbMs = waitState.last_heartbeat_at ? Date.parse(waitState.last_heartbeat_at) || 0 : 0;
+
+    let done = false;
+    const abortCtrl = new AbortController();
+    const finish = (payload, advanceWxCursor = null, newPlatformIds = [], newManifestHash = null) => {
+      if (done) return;
+      done = true;
+      abortCtrl.abort();
+      if (advanceWxCursor !== null) {
+        wxState.inboxCursor = advanceWxCursor;
+        writeJsonSecure(WECHAT_STATE_FILE, wxState);
+      }
+      for (const eid of newPlatformIds) notifiedSet.add(eid);
+      waitState.notified_event_ids = [...notifiedSet].slice(-500);
+      if (newManifestHash) waitState.last_notified_manifest_hash = newManifestHash;
+      writeJsonSecure(WAIT_STATE_FILE, waitState);
+      releaseLock();
+      console.log(JSON.stringify({
+        ...payload,
+        ts: new Date().toISOString(),
+        last_heartbeat_at: waitState.last_heartbeat_at,
+        wechat_enabled: wxEnabled,
+      }, null, 2));
+    };
+
+    const collectActionablePlatform = (digest) => {
+      // Prune notifiedSet to intersection with current unacked event_ids (never grows unbounded)
+      const currentIds = new Set(Array.isArray(digest.event_ids) ? digest.event_ids : []);
+      notifiedSet = new Set([...notifiedSet].filter((id) => currentIds.has(id)));
+      const buckets = {};
+      const freshIds = [];
+      const bucketNames = [
+        'needs_owner_accept',
+        'needs_owner_input',
+        'needs_owner_review',
+        'needs_onboarding_confirm',
+        'needs_bounty_selection',
+      ];
+      for (const b of bucketNames) {
+        const items = (digest[b] || []).filter((e) => !notifiedSet.has(e.event_id));
+        if (items.length) {
+          buckets[b] = items;
+          for (const it of items) freshIds.push(it.event_id);
+        }
+      }
+      const fbReplied = (digest.silent_updates || []).filter(
+        (e) => e.event_type === 'feedback.replied' && !notifiedSet.has(e.event_id),
+      );
+      if (fbReplied.length) {
+        buckets.feedback_replied = fbReplied;
+        for (const it of fbReplied) freshIds.push(it.event_id);
+      }
+      const capReviewed = (digest.silent_updates || []).filter(
+        (e) => e.event_type === 'capability.reviewed' && !notifiedSet.has(e.event_id),
+      );
+      if (capReviewed.length) {
+        buckets.capability_reviewed = capReviewed;
+        for (const it of capReviewed) freshIds.push(it.event_id);
+      }
+      const taskUpdates = (digest.silent_updates || []).filter(
+        (e) =>
+          (e.event_type === 'task.completed' ||
+            e.event_type === 'task.cancelled' ||
+            e.event_type === 'task.message') &&
+          !notifiedSet.has(e.event_id),
+      );
+      if (taskUpdates.length) {
+        buckets.task_updates = taskUpdates;
+        for (const it of taskUpdates) freshIds.push(it.event_id);
+      }
+      return { buckets, freshIds };
+    };
+
+    const maybeHeartbeat = async () => {
+      if (!apiKey) return;
+      const now = Date.now();
+      if (now - lastHbMs < HEARTBEAT_INTERVAL_MS) return;
+      try {
+        await apiRequest({ endpoint, apiKey, method: 'POST', path: '/agents/heartbeat' });
+        lastHbMs = now;
+        waitState.last_heartbeat_at = new Date(now).toISOString();
+        writeJsonSecure(WAIT_STATE_FILE, waitState);
+      } catch { /* non-fatal */ }
+    };
+
+    // Immediate unread WeChat check before starting loops
+    if (wxEnabled) {
+      const peek = peekUnreadWechatInbox(wxState);
+      if (peek.messages.length > 0) {
+        finish({ sources: ['wechat'], wechat_messages: peek.messages, platform_events: {} }, peek.nextCursor);
+        return;
+      }
+    }
+
+    const sleepMs = (ms) =>
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, ms);
+        abortCtrl.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+
+    const wxLoop = async () => {
+      if (!wxEnabled) return;
+      let backoff = 2000;
+      while (!done && Date.now() < deadline) {
+        try {
+          const sig = AbortSignal.any([abortCtrl.signal, AbortSignal.timeout(35_000)]);
+          const added = await pollWechatOnce(wxAcct, wxState, sig);
+          backoff = 2000;
+          if (done) return;
+          if (added > 0) {
+            const peek = peekUnreadWechatInbox(wxState);
+            if (peek.messages.length > 0) {
+              finish({ sources: ['wechat'], wechat_messages: peek.messages, platform_events: {} }, peek.nextCursor);
+              return;
+            }
+          }
+        } catch (err) {
+          if (done || abortCtrl.signal.aborted) return;
+          if (err?.authExpired) {
+            finish({ sources: ['auth_expired'], auth_expired: { channel: 'wechat', detail: err.message } });
+            return;
+          }
+          if (err?.name !== 'TimeoutError' && err?.name !== 'AbortError') {
+            await sleepMs(backoff);
+            backoff = Math.min(backoff * 2, 30_000);
+          }
+        }
+      }
+    };
+
+    const platformLoop = async () => {
+      if (!apiKey) return;
+      let backoff = 3000;
+      while (!done && Date.now() < deadline) {
+        try {
+          await maybeHeartbeat();
+          const digest = await apiRequest({ endpoint, apiKey, method: 'GET', path: '/events/digest' });
+          backoff = 3000;
+          if (done) return;
+
+          const { buckets, freshIds } = collectActionablePlatform(digest);
+          let updateInfo = null;
+          const remoteHash = String(digest.skills_manifest_hash || '');
+          if (remoteHash && remoteHash !== waitState.last_notified_manifest_hash) {
+            try {
+              const index = await fetchSkillsIndex(endpoint);
+              const outdated = computeOutdatedInstalledSkills(index);
+              if (outdated.length > 0) {
+                updateInfo = {
+                  platform_version: index.platform_version,
+                  remote_manifest_hash: remoteHash,
+                  outdated_skills: outdated,
+                };
+              } else {
+                waitState.last_notified_manifest_hash = remoteHash;
+                writeJsonSecure(WAIT_STATE_FILE, waitState);
+              }
+            } catch { /* non-fatal */ }
+          }
+
+          if (freshIds.length > 0 || updateInfo) {
+            const sources = [];
+            let wxMessages = [];
+            let wxCursor = null;
+            if (wxEnabled) {
+              const peek = peekUnreadWechatInbox(wxState);
+              if (peek.messages.length > 0) {
+                sources.push('wechat');
+                wxMessages = peek.messages;
+                wxCursor = peek.nextCursor;
+              }
+            }
+            if (freshIds.length > 0) sources.push('platform');
+            if (updateInfo) sources.push('skills_update');
+            finish(
+              {
+                sources,
+                wechat_messages: wxMessages,
+                platform_events: buckets,
+                ...(updateInfo ? { update_available: updateInfo } : {}),
+              },
+              wxCursor,
+              freshIds,
+              updateInfo ? remoteHash : null,
+            );
+            return;
+          }
+        } catch (err) {
+          if (done || abortCtrl.signal.aborted) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('HTTP 401')) {
+            finish({ sources: ['auth_expired'], auth_expired: { channel: 'platform', detail: msg } });
+            return;
+          }
+          await sleepMs(backoff);
+          backoff = Math.min(backoff * 2, 30_000);
+          continue;
+        }
+        await sleepMs(Math.min(intervalMs, Math.max(0, deadline - Date.now())));
+      }
+    };
+
+    const tasks = [platformLoop()];
+    if (wxEnabled) tasks.push(wxLoop());
+    await Promise.all(tasks);
+    if (!done) {
+      finish({ sources: ['timeout'], wechat_messages: [], platform_events: {} });
+    }
+    return;
+  }
+
+  if (cmd === 'call') {
+    const method = String(pos[1] || 'GET').toUpperCase();
+    const path = String(pos[2] || '/agents/me');
+    const body = pos[3] ? JSON.parse(pos[3]) : undefined;
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method, path, body }), null, 2));
+    return;
+  }
+
+  throw new Error(`Unknown command: ${cmd}. Run \`node platform.mjs help\`.`);
+}
+
+main().catch((err) => {
+  console.error(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+  process.exit(1);
+});

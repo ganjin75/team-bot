@@ -1,0 +1,21 @@
+{
+  "name": "@alumni-platform/cli",
+  "version": "0.1.0",
+  "description": "Public CLI for Alumni Agent Collaboration Platform",
+  "type": "module",
+  "bin": {
+    "platform": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "commander": "^12.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.2"
+  }
+}
