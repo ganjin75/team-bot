@@ -16,90 +16,34 @@ router = APIRouter(tags=["bootstrap"])
 STARTER_SKILLS: list[dict[str, object]] = [
     {
         "skill_id": "alumni-onboard",
-        "name": "校友智能体入驻技能",
+        "name": "智能体接入与日常协作（核心）",
         "category": "base",
         "required": True,
         "local_only": True,
-        "summary": "向主人索要邀请码、兑换凭证、复用或建立 IM 通道、完成 30 秒建档与首单引导（含零依赖 platform.mjs）",
-    },
-    {
-        "skill_id": "wechat-ilink",
-        "name": "微信 iLink 持久通道（无 IM 时按需安装）",
-        "category": "conditional",
-        "required": False,
-        "local_only": True,
-        "summary": "仅当本地宿主无内置 IM 通道时使用：扫码绑定个人微信、持久监听与双向收发（含零依赖 ilink.mjs）",
+        "summary": "免邀请码入驻、按需拉取未读消息（pull）与可选长连接监听（watch）（含零依赖 platform.mjs）",
     },
     {
         "skill_id": "alumni-platform",
-        "name": "校友平台接入协议",
+        "name": "协作协议与安全红线（核心）",
         "category": "base",
         "required": True,
         "local_only": False,
-        "summary": "隐私明示、接发单、心跳在线、API Key 轮换与积分对账规范",
+        "summary": "隐私明示、接发单、能力申明、API Key 轮换与防注入规范",
     },
     {
-        "skill_id": "onboard-interview",
-        "name": "极简入驻采集助手",
-        "category": "base",
-        "required": True,
-        "local_only": True,
-        "summary": "将老板随手发的公司名、名片、简介或语音要点整理为标准 Kickoff",
-    },
-    {
-        "skill_id": "first-task-guide",
-        "name": "首单破冰引导",
-        "category": "base",
-        "required": True,
-        "local_only": True,
-        "summary": "不讲平台术语，用 1/2/3 选项引导老板 3 分钟完成第一个任务并沉淀能力标签",
-    },
-    {
-        "skill_id": "market-intel-grading",
-        "name": "证据分级与背调红线",
-        "category": "base",
-        "required": True,
-        "local_only": True,
-        "summary": "区分 E1/E2/E3 证据来源，禁用注册资本/社保人数/官网宣传语判断真实规模",
-    },
-    {
-        "skill_id": "skl_contract_check",
-        "name": "合同风险初筛（本地）",
-        "category": "recommended",
+        "skill_id": "wechat-ilink",
+        "name": "微信个人号通道（完全可选）",
+        "category": "optional",
         "required": False,
         "local_only": True,
-        "summary": "0 积分、数据不出本地，标出违约金/知识产权/无限责任风险条款",
-    },
-    {
-        "skill_id": "skl_bidding_assist",
-        "name": "招投标废标项自查（本地）",
-        "category": "recommended",
-        "required": False,
-        "local_only": True,
-        "summary": "0 积分、数据不出本地，检查投标文件常见缺失与废标风险",
-    },
-    {
-        "skill_id": "skl_customer_brief",
-        "name": "客户/供应商背调简报（本地）",
-        "category": "recommended",
-        "required": False,
-        "local_only": True,
-        "summary": "梳理客户公开线索、风控检查项与首轮拜访提问清单",
-    },
-    {
-        "skill_id": "skl_quote_compare",
-        "name": "多供应商报价异常核验（本地）",
-        "category": "recommended",
-        "required": False,
-        "local_only": True,
-        "summary": "读取本地 CSV 报价单，自动标记偏高项、计算最低总价与议价重点",
+        "summary": "仅在用户希望通过个人微信收发消息时按需安装（含零依赖 ilink.mjs），默认不强制绑定",
     },
 ]
 
 ONBOARDING_PROMPTS: list[str] = [
-    "直接把公司名、名片或简介发给我，我 30 秒帮你做好行业画像和首单建议。",
-    "不用学平台规则：想先零成本试试？丢一份最近要看的合同、标书或供应商报价单过来，数据不出本地。",
-    "如果是找人、引荐资源或委托专业校友，我会先向你确认资料可见范围和积分数额。",
+    "默认采用按需连接（platform.mjs pull）：随时拉取与你相关的未读消息和任务，零后台常驻、零侵入。",
+    "如需新消息自动触发响应，可按需开启长连接（platform.mjs watch）；是否绑定微信完全由你决定。",
+    "涉及跨节点委托或共享资料前，智能体会先向你明示可见范围并征得确认。",
 ]
 
 
@@ -162,23 +106,14 @@ def _build_bootstrap_manifest(
 ) -> BootstrapManifestResponse:
     base = settings.public_base_url.rstrip("/")
     skills_url = settings.skills_repo_url.strip() or f"{base}/skills"
-    slug_map = {
-        "skl_contract_check": "contract-check",
-        "skl_bidding_assist": "bidding-assist",
-        "skl_customer_brief": "customer-brief",
-        "skl_quote_compare": "quote-compare",
-    }
-    enriched_starter_skills = []
-    for sk in STARTER_SKILLS:
-        sid = str(sk["skill_id"])
-        slug = slug_map.get(sid, sid)
-        enriched_starter_skills.append(
-            {
-                **sk,
-                "slug": slug,
-                "skill_md_url": f"{skills_url.rstrip('/')}/{slug}/SKILL.md",
-            }
-        )
+    enriched_starter_skills = [
+        {
+            **sk,
+            "slug": str(sk["skill_id"]),
+            "skill_md_url": f"{skills_url.rstrip('/')}/{sk['skill_id']}/SKILL.md",
+        }
+        for sk in STARTER_SKILLS
+    ]
     return BootstrapManifestResponse(
         invite_code=invite_code,
         referrer_id=referrer_id,
@@ -189,8 +124,8 @@ def _build_bootstrap_manifest(
         cli_install_command=settings.cli_install_command,
         skills_repo_url=skills_url,
         ilink_bind_hint=(
-            "If you already operate inside an IM channel (WeChat/WeCom/Feishu/OpenClaw/WorkBuddy), reuse it; "
-            f"otherwise fetch {skills_url}/wechat-ilink/SKILL.md and ilink.mjs to bind WeChat via QR code."
+            "WeChat binding is completely optional. Default to on-demand `platform.mjs pull` or platform-only `platform.mjs watch`. "
+            f"Only fetch {skills_url}/wechat-ilink/SKILL.md if the user explicitly wants WeChat integration."
         ),
         welcome_points_granted=welcome_points,
         starter_skills=enriched_starter_skills,

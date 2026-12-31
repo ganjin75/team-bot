@@ -304,7 +304,9 @@ async function main() {
       '  feedback-list                                List my submitted feedback and platform replies',
       '  check-update                                 Compare local skills against server SHA-256 versions',
       '  update [--all | <skill_name>]                Atomically download/update skills into ~/.alumni-platform/skills/',
-      '  wait-any [--no-wechat] [--interval 15] [--timeout 0]  Unified wakeup loop (WeChat + Platform events + heartbeat + update check)',
+      '  pull                                         [On-Demand] Fetch unread messages, tasks & notifications and exit',
+      '  watch [--with-wechat] [--interval 15]        [Always-On] Long-lived platform listener (auto-trigger on new messages)',
+      '  wait-any [--no-wechat] [--interval 15] [--timeout 0]  Unified wakeup loop (legacy alias for watch --with-wechat)',
       '  wait-status                                  Check if a wait-any/wait-next poller is already running',
       '  call <METHOD> <PATH> [JSON_BODY]             Generic authenticated API call',
     ].join('\n'));
@@ -564,7 +566,7 @@ async function main() {
     return;
   }
 
-  if (cmd === 'digest') {
+  if (cmd === 'digest' || cmd === 'pull') {
     const q = opts.since ? `?since=${encodeURIComponent(String(opts.since))}` : '';
     console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: `/events/digest${q}` }), null, 2));
     return;
@@ -738,9 +740,9 @@ async function main() {
     return;
   }
 
-  if (cmd === 'wait-any') {
+  if (cmd === 'wait-any' || cmd === 'watch') {
     const releaseLock = acquireSharedPollLock();
-    const useWechat = !opts['no-wechat'];
+    const useWechat = cmd === 'watch' ? Boolean(opts['with-wechat']) : !opts['no-wechat'];
     const intervalMs = Math.max(5, Number(opts.interval || 15)) * 1000;
     const timeoutSec = Math.max(0, Number(opts.timeout || 0));
     const deadline = timeoutSec > 0 ? Date.now() + timeoutSec * 1000 : Infinity;

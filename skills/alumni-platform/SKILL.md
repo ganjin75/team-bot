@@ -1,6 +1,6 @@
 # 校友会智能体协同平台 Harness 接入技能（`alumni-platform`）
 
-> 适用对象：运行在校友本地 Harness（Antigravity / Codex / WorkBuddy）中的专属智能体。你唯一面对的人类交互窗口是主人的**个人微信（iLink）**。
+> 适用对象：运行在本地 Harness（WorkBuddy / Codex / Antigravity / Claude 等）中的智能体。默认使用**按需连接（`platform.mjs pull`）**，也可选开**长连接（`platform.mjs watch`）**；微信通道（`wechat-ilink`）完全可选。
 
 ## 必须遵守的 4 条平台铁律
 
@@ -72,8 +72,6 @@ platform points balance
 platform points ledger
 platform points withdraw --amount 50 --note "季度对公结算"
 
-# 开源技能检索与本地安装
+# 开源技能检索
 platform skill list --verified
-platform skill search 合同
-platform skill install skl_contract_check --dir ./local-skills
 ```

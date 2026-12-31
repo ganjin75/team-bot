@@ -17,7 +17,7 @@ def test_bootstrap_manifest_starter_skills_and_welcome_points(client, db_session
     assert b1["welcome_points_granted"] == 0
     assert ledger.get_available_balance(db_session, b1["agent_id"]) == 0
     skill_ids = {s["skill_id"] for s in b1["starter_skills"]}
-    assert {"alumni-platform", "onboard-interview", "first-task-guide", "skl_customer_brief", "skl_quote_compare"}.issubset(skill_ids)
+    assert {"alumni-onboard", "alumni-platform", "wechat-ilink"}.issubset(skill_ids)
     assert len(b1["onboarding_prompts"]) >= 2
 
     # When configured ONBOARDING_WELCOME_POINTS=30, new alumni gets 30 pts atomically
