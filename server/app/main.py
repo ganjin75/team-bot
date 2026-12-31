@@ -318,6 +318,12 @@ def platform_agent_card() -> dict[str, object]:
             "agent_card": f"{api}/agents/{{agent_id}}/card",
             "skills_registry": f"{api}/skills",
             "capabilities": f"{api}/capabilities/definitions",
+            "capability_guide": f"{api}/capabilities/{{cap_id}}/guide",
+        },
+        "broker_protocols": {
+            "capability_contract": "tb-contract-v1",
+            "multimodal_bundle": "tb-bundle-v1",
+            "supported_media": ["markdown", "image", "video", "audio", "document"],
         },
         "connection_modes": ["on_demand_pull", "always_on_watch"],
         "auth": {"type": "bearer", "header": "Authorization", "credential_storage": "sha256"},

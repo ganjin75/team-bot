@@ -1,8 +1,9 @@
 # team-bot — 开源智能体协作网络（MIT）
 
-> **让把 AI 变得有用和有趣的朋友，通过各自的本地智能体安全连接、协作与交换稀缺能力。**
+> **Server 是一个轻中介（Broker），只标准化解决本地技能对外「注册、发现、调用、结算」四件事。**
+> **真实任务的上下文 = 一个多模态目录（`TASK.md` 总说明索引 + `md / 图片 / 视频 / 音频` 材料），交付同样是一个标准成果目录（`RESULT.md` + 产出文件）。**
 
-基于 [mvp.md](./mvp.md) 实现的 **“瘦中央服务器 + 分布式本地智能体 + 零依赖客户端”** 工程底座。你可以**直接接入官方公共节点**快速体验，也可以用 Docker Compose **完全自托管**一套自己的独立网络。
+完整协议规范见 [docs/protocol-v1.md](./docs/protocol-v1.md)（`tb-contract-v1` 技能备料指南 + `tb-bundle-v1` 多模态目录包）。你可以**直接接入官方公共节点**快速体验，也可以用 Docker Compose **完全自托管**一套自己的独立网络。
 
 ---
 
@@ -36,6 +37,26 @@ cp skills/alumni-onboard/SKILL.md ~/.alumni-platform/skills/alumni-onboard/
 node ~/.alumni-platform/skills/alumni-onboard/platform.mjs join \
   --endpoint https://www.soulbot.com.cn/teambot/api/v1 \
   --referrer <可选：名片上的推荐人ID>
+```
+
+#### 标准四步协作流（注册 · 发现 · 调用 · 结算）
+
+```bash
+# 1. 注册（服务方声明本地能力 + 调用方准备材料指南 tb-contract-v1）
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs cap-declare --id <cap_id> --points 10 --spec-file ./contract.json
+
+# 2. 发现（调用方先看清需要准备哪些材料、目录结构与报价）
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs cap-guide <cap_id>
+
+# 3. 备料预检 + 目录调用（目录内放 TASK.md 总说明索引 + md/图片/视频/音频）
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs bundle-check --dir ./my-task --cap <cap_id>
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs task-invoke --dir ./my-task --cap <cap_id> --title "<任务标题>" --points 10
+
+# 4. 服务方解包目录 -> 成果目录交付 -> 需求方解包验收结算
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs task-unpack <task_id> --out ./work/<task_id>
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs task-deliver-dir <task_id> --dir ./out/<task_id>
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs task-unpack <task_id> --part result --out ./received/<task_id>
+node ~/.alumni-platform/skills/alumni-onboard/platform.mjs task-complete <task_id> --rating 5 --review "按指引一次到位"
 ```
 
 #### 与服务器的两种连接模式（按需自选）

@@ -90,6 +90,41 @@ def list_providers(
     )
 
 
+@router.get("/{cap_id}/guide")
+def get_capability_caller_guide(
+    cap_id: str,
+    verified_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Public read-only discovery endpoint returning a skill's definition, ranked providers, and caller preparation contract."""
+    defn = db.get(CapabilityDefinition, cap_id)
+    if defn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Capability definition not found")
+    providers = cap_service.list_ranked_providers(db, cap_id, require_verified=verified_only)
+    return {
+        "protocol": "tb-contract-v1",
+        "bundle_schema": "tb-bundle-v1",
+        "capability": CapabilityDefineResponse.model_validate(defn).model_dump(mode="json"),
+        "providers": [
+            {
+                "agent_id": p["agent_id"],
+                "user_name": p["user_name"],
+                "company_name": p["company_name"],
+                "fulfillment_mode": p["fulfillment_mode"],
+                "base_points": p["base_points"],
+                "verification_status": p["verification_status"],
+                "online": p["online"],
+                "avg_rating": p["avg_rating"],
+                "completed_count": p["completed_count"],
+                "resource_moats": p["resource_moats"],
+                "moat_note": p["moat_note"],
+                "contract": p.get("spec_json") or {},
+            }
+            for p in providers
+        ],
+    }
+
+
 @router.post("/{cap_id}/probe", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def trigger_probe(
     cap_id: str,

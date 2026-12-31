@@ -42,6 +42,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1},
             },
+            "result_bundle": {"type": "object"},
             "reviewer_confirmed": {"type": "boolean"},
         },
         "additionalProperties": True,

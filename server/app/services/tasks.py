@@ -19,10 +19,11 @@ from app.models import (
     utcnow,
 )
 from app.redis_client import redis_coordinator
+from app.services import bundles as bundle_service
 from app.services import capabilities as cap_service
 from app.services import events, ledger
 from app.services.profiles import compute_profile_completeness
-from app.validators import SCHEMAS, validate_payload
+from app.validators import SCHEMAS, SchemaValidationFailed, validate_payload
 
 
 class TaskError(ValueError):
@@ -308,6 +309,17 @@ def create_task(
     if schema_id not in SCHEMAS:
         raise TaskError(f"Unknown result_schema_id '{schema_id}'")
 
+    normalized_context = dict(context_payload)
+    if normalized_context.get("context_bundle") is not None:
+        try:
+            normalized_context["context_bundle"] = bundle_service.validate_and_enrich_bundle(
+                db,
+                normalized_context["context_bundle"],
+                default_entry_doc="TASK.md",
+            )
+        except bundle_service.BundleValidationError as exc:
+            raise TaskError(f"Invalid context_bundle: {exc}") from exc
+
     if (
         task_type == TaskType.COMMERCIAL_DELEGATED
         and provider_id == requester.agent_id
@@ -335,7 +347,7 @@ def create_task(
         attempted_provider_ids=attempted,
         max_dispatch_attempts=max(1, max_dispatch_attempts),
         title=title,
-        context_payload=context_payload,
+        context_payload=normalized_context,
         result_payload={},
         result_schema_id=schema_id,
         points_escrow=points_escrow,
@@ -547,8 +559,19 @@ def deliver_task(db: Session, task_id: str, agent: Agent, result_payload: dict[s
     # Strict JSON Schema validation before persisting
     validate_payload(task.result_schema_id, result_payload)
 
+    normalized_result = dict(result_payload)
+    if normalized_result.get("result_bundle") is not None:
+        try:
+            normalized_result["result_bundle"] = bundle_service.validate_and_enrich_bundle(
+                db,
+                normalized_result["result_bundle"],
+                default_entry_doc="RESULT.md",
+            )
+        except bundle_service.BundleValidationError as exc:
+            raise SchemaValidationFailed(task.result_schema_id, [f"result_bundle: {exc}"]) from exc
+
     now = utcnow()
-    task.result_payload = result_payload
+    task.result_payload = normalized_result
     task.lease_expires_at = None
     task.delivered_at = now
     task.updated_at = now

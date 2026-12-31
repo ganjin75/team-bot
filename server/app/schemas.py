@@ -173,6 +173,7 @@ class SeedAgentBootstrapResponse(BaseModel):
 class TaskContextPayload(BaseModel):
     text: str = ""
     attachments: list[str] = Field(default_factory=list)
+    context_bundle: dict[str, Any] | None = None
 
 
 class TaskCreateRequest(BaseModel):

@@ -31,9 +31,9 @@ class Settings(BaseSettings):
     lease_reaper_interval_seconds: int = 10
     heartbeat_ttl_seconds: int = 300
 
-    # Local/pluggable attachment relay defaults
+    # Local/pluggable attachment relay defaults (50 MB to support images, audio & short video bundles)
     upload_dir: str = "./uploads"
-    upload_max_bytes: int = 10 * 1024 * 1024
+    upload_max_bytes: int = 50 * 1024 * 1024
     upload_ttl_seconds: int = 7 * 24 * 3600
 
     # Operational safety defaults (use Alembic in production; do not mask missing migrations)

@@ -20,6 +20,7 @@ from app.models import (
     VerificationStatus,
     utcnow,
 )
+from app.services import bundles as bundle_service
 from app.services import events as event_service
 
 VALID_RESOURCE_MOATS = {m.value for m in ResourceMoat}
@@ -141,6 +142,7 @@ def declare_agent_capability(
         db.add(defn)
         db.flush()
 
+    validated_spec = bundle_service.validate_capability_contract(spec_json) if spec_json is not None else None
     mode = (fulfillment_mode.value if fulfillment_mode else defn.default_fulfillment_mode)
     decl = db.get(AgentCapability, (agent.agent_id, cap_id))
     now = utcnow()
@@ -154,7 +156,7 @@ def declare_agent_capability(
             max_concurrency=max(1, max_concurrency),
             resource_moats=normalized_moats,
             moat_note=moat_note.strip()[:255],
-            spec_json=dict(spec_json or {}),
+            spec_json=dict(validated_spec or {}),
             review_note="",
             verification_status=VerificationStatus.UNVERIFIED.value,
             updated_at=now,
@@ -170,9 +172,9 @@ def declare_agent_capability(
             decl.resource_moats = normalized_moats
         if moat_note:
             decl.moat_note = moat_note.strip()[:255]
-        if spec_json is not None and spec_json != (decl.spec_json or {}):
-            decl.spec_json = dict(spec_json)
-            if spec_json:
+        if validated_spec is not None and validated_spec != (decl.spec_json or {}):
+            decl.spec_json = dict(validated_spec)
+            if validated_spec:
                 decl.verification_status = VerificationStatus.UNVERIFIED.value
                 decl.review_note = ""
                 needs_review_notify = True

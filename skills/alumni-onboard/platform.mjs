@@ -15,6 +15,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -22,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 function resolveRuntimePaths() {
@@ -117,6 +118,258 @@ export function assertSameOrigin(targetUrl, expectedBaseUrl) {
 export function fileSha256(filePath) {
   if (!existsSync(filePath)) return '';
   return crypto.createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+// ---------------------------------------------------------------------------
+// Multimodal Context/Deliverable Bundle Helpers (tb-bundle-v1 & tb-contract-v1)
+// ---------------------------------------------------------------------------
+
+const BUNDLE_EXT_MEDIA = {
+  '.md': { media: 'markdown', mime: 'text/markdown' },
+  '.png': { media: 'image', mime: 'image/png' },
+  '.jpg': { media: 'image', mime: 'image/jpeg' },
+  '.jpeg': { media: 'image', mime: 'image/jpeg' },
+  '.webp': { media: 'image', mime: 'image/webp' },
+  '.gif': { media: 'image', mime: 'image/gif' },
+  '.mp4': { media: 'video', mime: 'video/mp4' },
+  '.mov': { media: 'video', mime: 'video/quicktime' },
+  '.webm': { media: 'video', mime: 'video/webm' },
+  '.mp3': { media: 'audio', mime: 'audio/mpeg' },
+  '.wav': { media: 'audio', mime: 'audio/wav' },
+  '.m4a': { media: 'audio', mime: 'audio/mp4' },
+  '.ogg': { media: 'audio', mime: 'audio/ogg' },
+  '.flac': { media: 'audio', mime: 'audio/flac' },
+  '.aac': { media: 'audio', mime: 'audio/aac' },
+  '.txt': { media: 'document', mime: 'text/plain' },
+  '.json': { media: 'document', mime: 'application/json' },
+  '.csv': { media: 'document', mime: 'text/csv' },
+  '.yaml': { media: 'document', mime: 'application/yaml' },
+  '.yml': { media: 'document', mime: 'application/yaml' },
+  '.pdf': { media: 'document', mime: 'application/pdf' },
+};
+
+function extractMarkdownLocalLinks(mdText) {
+  const links = [];
+  const re = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  let m;
+  while ((m = re.exec(mdText)) !== null) {
+    const raw = m[1].trim().replace(/^<|>$/g, '');
+    if (!raw || /^(https?:|mailto:|data:|#)/i.test(raw)) continue;
+    const clean = raw.split('#')[0].split('?')[0].replace(/^\.\//, '');
+    if (clean) links.push(clean);
+  }
+  return links;
+}
+
+export function scanBundleDir(dirPath, { entryDoc = 'TASK.md' } = {}) {
+  const root = resolve(String(dirPath || ''));
+  if (!existsSync(root) || !statSync(root).isDirectory()) {
+    throw new Error(`Bundle directory not found: ${dirPath}`);
+  }
+  const files = [];
+  const errors = [];
+  const warnings = [];
+  const mediaCounts = {};
+  let totalBytes = 0;
+
+  const walk = (curDir) => {
+    for (const dirent of readdirSync(curDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (dirent.name.startsWith('.')) {
+        warnings.push(`Skipped hidden entry: ${relative(root, join(curDir, dirent.name))}`);
+        continue;
+      }
+      const abs = join(curDir, dirent.name);
+      if (dirent.isDirectory()) {
+        walk(abs);
+      } else if (dirent.isFile()) {
+        const rel = relative(root, abs).split(sep).join('/');
+        const ext = extname(dirent.name).toLowerCase();
+        const meta = BUNDLE_EXT_MEDIA[ext];
+        if (!meta) {
+          errors.push(`Unsupported file extension '${ext || '(none)'}' at '${rel}'`);
+          continue;
+        }
+        const st = statSync(abs);
+        if (st.size === 0) {
+          errors.push(`Empty file not allowed: '${rel}'`);
+          continue;
+        }
+        totalBytes += st.size;
+        mediaCounts[meta.media] = (mediaCounts[meta.media] || 0) + 1;
+        files.push({
+          path: rel,
+          abs_path: abs,
+          media_type: meta.media,
+          mime_type: meta.mime,
+          size_bytes: st.size,
+          sha256: fileSha256(abs),
+        });
+      }
+    }
+  };
+  walk(root);
+
+  const fileSet = new Set(files.map((f) => f.path));
+  let entryText = '';
+  const brokenLinks = [];
+  if (!fileSet.has(entryDoc)) {
+    errors.push(`Missing required entry document '${entryDoc}' at bundle root`);
+  } else {
+    entryText = readFileSync(join(root, entryDoc), 'utf8').trim();
+    if (!entryText) errors.push(`Entry document '${entryDoc}' is empty`);
+    for (const link of extractMarkdownLocalLinks(entryText)) {
+      const normalized = link.replace(/\\/g, '/');
+      if (!fileSet.has(normalized)) {
+        brokenLinks.push(normalized);
+        errors.push(`Broken local link in ${entryDoc}: '${normalized}' not found in directory`);
+      }
+    }
+  }
+  if (files.length > 100) {
+    errors.push(`Too many files in bundle (${files.length} > 100)`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    root,
+    entry_doc: entryDoc,
+    file_count: files.length,
+    total_bytes: totalBytes,
+    media_counts: mediaCounts,
+    broken_links: brokenLinks,
+    errors,
+    warnings,
+    entry_text: entryText,
+    files,
+  };
+}
+
+function slotMatchesFile(slot, fileEntry, entryDoc) {
+  if (fileEntry.path === entryDoc) return false;
+  if (Array.isArray(slot.media_types) && slot.media_types.length > 0) {
+    if (!slot.media_types.includes(fileEntry.media_type)) return false;
+  }
+  if (slot.pattern && typeof slot.pattern === 'string') {
+    const pat = slot.pattern.trim();
+    const slashIdx = pat.indexOf('/');
+    if (slashIdx > 0) {
+      const dirPrefix = pat.slice(0, slashIdx + 1);
+      if (!dirPrefix.includes('*') && !fileEntry.path.startsWith(dirPrefix)) return false;
+    }
+  }
+  return true;
+}
+
+export function checkBundleAgainstContract(scan, contract) {
+  const issues = [...(scan.errors || [])];
+  const slotSummary = [];
+  const inputSpec = contract?.input_bundle;
+  if (inputSpec && typeof inputSpec === 'object') {
+    const reqEntry = inputSpec.entry_doc || 'TASK.md';
+    if (scan.entry_doc !== reqEntry && !scan.files.some((f) => f.path === reqEntry)) {
+      issues.push(`Contract requires entry_doc '${reqEntry}'`);
+    }
+    if (Array.isArray(inputSpec.required_sections)) {
+      const lowerEntry = (scan.entry_text || '').toLowerCase();
+      for (const sec of inputSpec.required_sections) {
+        if (!lowerEntry.includes(String(sec).toLowerCase())) {
+          issues.push(`Missing required section/keyword '${sec}' in ${reqEntry}`);
+        }
+      }
+    }
+    const allSlots = [
+      ...(Array.isArray(inputSpec.required_files) ? inputSpec.required_files.map((s) => ({ ...s, _required: true })) : []),
+      ...(Array.isArray(inputSpec.optional_files) ? inputSpec.optional_files.map((s) => ({ ...s, _required: false })) : []),
+    ];
+    for (const slot of allSlots) {
+      const matched = scan.files.filter((f) => slotMatchesFile(slot, f, reqEntry));
+      const minCount = typeof slot.min_count === 'number' ? slot.min_count : (slot._required ? 1 : 0);
+      const maxCount = typeof slot.max_count === 'number' ? slot.max_count : null;
+      const maxBytes = typeof slot.max_size_mb === 'number' ? slot.max_size_mb * 1024 * 1024 : null;
+      slotSummary.push({
+        slot: slot.slot,
+        required: slot._required,
+        matched_count: matched.length,
+        matched_paths: matched.map((m) => m.path),
+      });
+      if (matched.length < minCount) {
+        issues.push(
+          `Slot '${slot.slot}' requires at least ${minCount} file(s) (${(slot.media_types || ['any']).join('/')}${slot.pattern ? `, pattern ${slot.pattern}` : ''}), found ${matched.length}`,
+        );
+      }
+      if (maxCount !== null && matched.length > maxCount) {
+        issues.push(`Slot '${slot.slot}' allows at most ${maxCount} file(s), found ${matched.length}`);
+      }
+      if (maxBytes !== null) {
+        for (const mf of matched) {
+          if (mf.size_bytes > maxBytes) {
+            issues.push(`File '${mf.path}' (${(mf.size_bytes / 1048576).toFixed(2)} MB) exceeds slot '${slot.slot}' limit (${slot.max_size_mb} MB)`);
+          }
+        }
+      }
+    }
+  }
+  const maxBundleMb = contract?.sla?.max_bundle_mb;
+  if (typeof maxBundleMb === 'number' && scan.total_bytes > maxBundleMb * 1024 * 1024) {
+    issues.push(`Total bundle size ${(scan.total_bytes / 1048576).toFixed(2)} MB exceeds SLA limit (${maxBundleMb} MB)`);
+  }
+  return { passed: issues.length === 0, issues, slot_summary: slotSummary };
+}
+
+async function uploadSingleFile({ endpoint, apiKey, filePath, filename, mimeType }) {
+  if (!apiKey) throw new Error('Missing apiKey in config.');
+  const buf = readFileSync(filePath);
+  const form = new FormData();
+  form.append('file', new Blob([buf], { type: mimeType || 'application/octet-stream' }), filename || basename(filePath));
+  const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+  const res = await fetch(`${base}/files`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(120_000),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`HTTP ${res.status} POST /files: ${text.slice(0, 300)}`);
+  return parseJsonArg(text, 'POST /files response');
+}
+
+async function uploadBundleDirectory({ endpoint, apiKey, scan }) {
+  const uploaded = [];
+  const attachmentUrls = [];
+  for (const f of scan.files) {
+    const rec = await uploadSingleFile({
+      endpoint,
+      apiKey,
+      filePath: f.abs_path,
+      filename: basename(f.path),
+      mimeType: f.mime_type,
+    });
+    uploaded.push({
+      path: f.path,
+      file_id: rec.file_id,
+      media_type: f.media_type,
+      mime_type: f.mime_type,
+      size_bytes: rec.size_bytes,
+      sha256: rec.sha256,
+    });
+    if (rec.download_url) attachmentUrls.push(rec.download_url);
+  }
+  return {
+    bundle: {
+      schema: 'tb-bundle-v1',
+      entry_doc: scan.entry_doc,
+      files: uploaded,
+    },
+    attachments: attachmentUrls,
+  };
+}
+
+function summarizeMarkdownEntry(mdText, fallback) {
+  const lines = String(mdText || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^#+\s*/, '').trim())
+    .filter(Boolean);
+  return (lines.slice(0, 3).join(' | ') || fallback || '').slice(0, 500);
 }
 
 function matchesRemoteSha(localFullSha, remoteFileEntry) {
@@ -427,12 +680,18 @@ function printUsage() {
     '  points                                           Show points balance',
     '  policy [--auto-max-points <n> | --notify-completed true|false | --phone <p> | --wechat <w>]',
     '',
-    'Tasks, Capabilities & Files:',
+    'Tasks, Multimodal Bundles & Capabilities (tb-contract-v1 / tb-bundle-v1):',
+    '  cap-list | cap-guide <cap_id> [--verified]       Discover skills & caller material checklists',
+    '  cap-declare --id <cap_id> [--points <n>] [--spec-file ./contract.json]  Register skill + caller guide',
+    '  cap-providers --id <cap_id> [--verified] [--online]',
+    '  bundle-check --dir <dir> [--cap <cap_id>] [--entry TASK.md]  Pre-flight check multimodal task folder',
+    '  task-invoke --dir <dir> --title <t> [--cap <cap_id>] [--provider <id>] [--points <n>]',
+    '  task-unpack <task_id> --out <dir> [--part context|result]   Unpack & SHA-256 verify bundle locally',
+    '  task-deliver-dir <task_id> --dir <dir> [--summary <txt>]    Deliver RESULT.md + multimodal outputs',
     '  task-create --type <t> --title <t> --text <txt> [--points <n>] [--fulfillment <m>] [--provider <id>] [--capability <c>]',
     '  task-poll | task-accept <id> | task-deliver <id> --result-json <json>',
     '  task-complete <id> [--confirm-json <json>] [--rating <1-5>] [--review <text>]',
     '  task-msg <id> --text <msg> | task-messages <id>',
-    '  cap-list | cap-declare --id <cap_id> [...] | cap-providers --id <cap_id> [--verified] [--online]',
     '  files-upload <file_path> | files-download <file_id> --out <path>',
     '',
     'Events, Skills & Maintenance:',
@@ -556,7 +815,176 @@ export async function runCli(argv = process.argv.slice(2)) {
   }
 
   if (cmd === 'cap-list') {
-    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/capabilities/definitions' }), null, 2));
+    console.log(JSON.stringify(await apiRequest({ endpoint, apiKey, method: 'GET', path: '/capabilities/definitions', auth: false }), null, 2));
+    return;
+  }
+
+  if (cmd === 'cap-guide') {
+    const capId = String(opts.id || pos[1] || '').trim();
+    if (!capId) throw new Error('Usage: node platform.mjs cap-guide <cap_id> [--verified]');
+    const qs = opts.verified ? '?verified_only=true' : '';
+    console.log(JSON.stringify(
+      await apiRequest({ endpoint, apiKey, method: 'GET', path: `/capabilities/${encodeURIComponent(capId)}/guide${qs}`, auth: false }),
+      null,
+      2,
+    ));
+    return;
+  }
+
+  if (cmd === 'bundle-check') {
+    const dir = String(opts.dir || pos[1] || '').trim();
+    if (!dir) throw new Error('Usage: node platform.mjs bundle-check --dir <folder> [--cap <cap_id>] [--entry TASK.md]');
+    const entryDoc = String(opts.entry || 'TASK.md');
+    const scan = scanBundleDir(dir, { entryDoc });
+    let contractResult = { passed: scan.ok, issues: [...scan.errors], slot_summary: [] };
+    let matchedProvider = null;
+    if (opts.cap) {
+      const capId = String(opts.cap).trim();
+      const guide = await apiRequest({ endpoint, apiKey, method: 'GET', path: `/capabilities/${encodeURIComponent(capId)}/guide`, auth: false });
+      const providers = Array.isArray(guide.providers) ? guide.providers : [];
+      matchedProvider = opts.provider
+        ? providers.find((p) => p.agent_id === String(opts.provider)) || null
+        : providers.find((p) => p.contract && Object.keys(p.contract).length > 0) || providers[0] || null;
+      if (matchedProvider?.contract) {
+        contractResult = checkBundleAgainstContract(scan, matchedProvider.contract);
+      }
+    }
+    const out = {
+      ready: contractResult.passed,
+      entry_doc: scan.entry_doc,
+      file_count: scan.file_count,
+      total_bytes: scan.total_bytes,
+      media_counts: scan.media_counts,
+      warnings: scan.warnings,
+      issues: contractResult.issues,
+      ...(contractResult.slot_summary.length ? { slot_summary: contractResult.slot_summary } : {}),
+      ...(matchedProvider ? { checked_against_provider: matchedProvider.agent_id, caller_guide_md: matchedProvider.contract?.caller_guide_md || '' } : {}),
+      files: scan.files.map(({ path: p, media_type, size_bytes, sha256 }) => ({ path: p, media_type, size_bytes, sha256 })),
+    };
+    console.log(JSON.stringify(out, null, 2));
+    if (!out.ready) process.exit(1);
+    return;
+  }
+
+  if (cmd === 'task-invoke') {
+    const dir = String(opts.dir || '').trim();
+    const title = String(opts.title || '').trim();
+    if (!dir || !title) {
+      throw new Error('Usage: node platform.mjs task-invoke --dir <folder> --title "<title>" [--cap <cap_id>] [--provider <id>] [--points <n>]');
+    }
+    const entryDoc = String(opts.entry || 'TASK.md');
+    const scan = scanBundleDir(dir, { entryDoc });
+    if (!scan.ok) {
+      throw new Error(`Context bundle invalid: ${scan.errors.join('; ')}`);
+    }
+    if (opts.cap && !opts['skip-contract-check']) {
+      const capId = String(opts.cap).trim();
+      const guide = await apiRequest({ endpoint, apiKey, method: 'GET', path: `/capabilities/${encodeURIComponent(capId)}/guide`, auth: false });
+      const providers = Array.isArray(guide.providers) ? guide.providers : [];
+      const target = opts.provider
+        ? providers.find((p) => p.agent_id === String(opts.provider))
+        : providers.find((p) => p.contract && Object.keys(p.contract).length > 0);
+      if (target?.contract) {
+        const check = checkBundleAgainstContract(scan, target.contract);
+        if (!check.passed) {
+          throw new Error(`Bundle does not satisfy '${capId}' caller contract: ${check.issues.join('; ')}`);
+        }
+      }
+    }
+    const { bundle, attachments } = await uploadBundleDirectory({ endpoint, apiKey, scan });
+    const body = {
+      task_type: String(opts.type || 'commercial.delegated'),
+      title,
+      context_payload: {
+        text: String(opts.text || summarizeMarkdownEntry(scan.entry_text, title)),
+        attachments,
+        context_bundle: bundle,
+      },
+      points_escrow: Number(opts.points || 0),
+    };
+    if (opts.fulfillment) body.fulfillment_mode = String(opts.fulfillment);
+    if (opts.provider) body.provider_id = String(opts.provider);
+    if (opts.cap) body.required_capability = String(opts.cap);
+    if (opts.verified) body.require_verified = true;
+    const task = await apiRequest({ endpoint, apiKey, method: 'POST', path: '/tasks', body });
+    console.log(JSON.stringify(task, null, 2));
+    return;
+  }
+
+  if (cmd === 'task-unpack') {
+    const taskId = pos[1];
+    const outDir = String(opts.out || '').trim();
+    const part = String(opts.part || 'context').toLowerCase();
+    if (!taskId || !outDir) {
+      throw new Error('Usage: node platform.mjs task-unpack <task_id> --out <dir> [--part context|result]');
+    }
+    if (!apiKey) throw new Error('Missing apiKey in config.');
+    const task = await apiRequest({ endpoint, apiKey, method: 'GET', path: `/tasks/${encodeURIComponent(taskId)}` });
+    const bundle = part === 'result' ? task.result_payload?.result_bundle : task.context_payload?.context_bundle;
+    if (!bundle || !Array.isArray(bundle.files) || bundle.files.length === 0) {
+      throw new Error(`Task '${taskId}' has no ${part}_bundle to unpack.`);
+    }
+    const destRoot = resolve(outDir);
+    mkdirSync(destRoot, { recursive: true });
+    const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+    const unpacked = [];
+    for (const f of bundle.files) {
+      const localPath = safeResolveInside(destRoot, f.path);
+      const res = await fetch(`${base}/files/${encodeURIComponent(f.file_id)}`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${f.file_id} (${f.path})`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      const gotSha = crypto.createHash('sha256').update(buf).digest('hex');
+      if (f.sha256 && gotSha !== String(f.sha256).toLowerCase()) {
+        throw new Error(`SHA-256 mismatch unpacking '${f.path}': expected ${f.sha256}, got ${gotSha}`);
+      }
+      mkdirSync(dirname(localPath), { recursive: true });
+      const tmpPath = `${localPath}.tmp.${process.pid}.${Date.now()}`;
+      writeFileSync(tmpPath, buf);
+      renameSync(tmpPath, localPath);
+      unpacked.push({ path: f.path, media_type: f.media_type, bytes: buf.length, sha256: gotSha });
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      task_id: taskId,
+      part,
+      out_dir: destRoot,
+      entry_doc: bundle.entry_doc,
+      entry_path: join(destRoot, bundle.entry_doc),
+      file_count: unpacked.length,
+      files: unpacked,
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === 'task-deliver-dir') {
+    const taskId = pos[1];
+    const dir = String(opts.dir || '').trim();
+    if (!taskId || !dir) {
+      throw new Error('Usage: node platform.mjs task-deliver-dir <task_id> --dir <folder> [--summary "<text>"] [--reviewer-confirmed]');
+    }
+    const entryDoc = String(opts.entry || 'RESULT.md');
+    const scan = scanBundleDir(dir, { entryDoc });
+    if (!scan.ok) {
+      throw new Error(`Deliverable bundle invalid: ${scan.errors.join('; ')}`);
+    }
+    const { bundle, attachments } = await uploadBundleDirectory({ endpoint, apiKey, scan });
+    const resultPayload = {
+      summary: String(opts.summary || summarizeMarkdownEntry(scan.entry_text, `Delivered ${scan.file_count} files (${entryDoc})`)),
+      attachments,
+      result_bundle: bundle,
+    };
+    if (opts['reviewer-confirmed']) resultPayload.reviewer_confirmed = true;
+    const delivered = await apiRequest({
+      endpoint,
+      apiKey,
+      method: 'POST',
+      path: `/tasks/${encodeURIComponent(taskId)}/deliver`,
+      body: { result_payload: resultPayload },
+    });
+    console.log(JSON.stringify(delivered, null, 2));
     return;
   }
 
