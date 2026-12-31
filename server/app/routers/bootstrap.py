@@ -1,6 +1,6 @@
 from datetime import timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -9,7 +9,7 @@ from app.config import settings
 from app.database import get_db
 from app.models import Agent, Invite, generate_api_key, hash_api_key, utcnow
 from app.schemas import BootstrapManifestResponse, InviteCreateRequest, InviteResponse, OpenJoinRequest
-from app.services import ledger
+from app.services import ledger, ratelimit
 
 router = APIRouter(tags=["bootstrap"])
 
@@ -133,12 +133,40 @@ def _build_bootstrap_manifest(
     )
 
 
+def _client_ip(request: Request) -> str:
+    if settings.trust_proxy_headers:
+        xff = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if xff:
+            return xff
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
+    return request.client.host if request.client else "unknown"
+
+
 @router.post("/bootstrap/open", response_model=BootstrapManifestResponse, status_code=status.HTTP_201_CREATED)
 def bootstrap_open(
+    request: Request,
     body: OpenJoinRequest | None = None,
     db: Session = Depends(get_db),
 ) -> BootstrapManifestResponse:
-    """Open self-onboarding without a one-time invite code (optional referrer_id from an AI card)."""
+    """Open self-onboarding without a one-time invite code (rate-limited per client IP)."""
+    if not settings.allow_open_join:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Open self-onboarding is disabled on this server; please use an invite code.",
+        )
+    allowed, retry_after = ratelimit.check_rate_limit(
+        f"open_join:{_client_ip(request)}",
+        limit=settings.open_join_rate_limit_per_hour,
+        window_seconds=3600,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many open-join requests from this IP; please retry later.",
+            headers={"Retry-After": str(retry_after)},
+        )
     now = utcnow()
     resolved_referrer_id: str | None = None
     if body is not None and body.referrer_id:

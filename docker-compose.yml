@@ -34,12 +34,16 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:18000}
       BOOTSTRAP_ADMIN_TOKEN: ${BOOTSTRAP_ADMIN_TOKEN:-dev-admin-token}
       ONBOARDING_WELCOME_POINTS: ${ONBOARDING_WELCOME_POINTS:-0}
+      ALLOW_OPEN_JOIN: ${ALLOW_OPEN_JOIN:-true}
+      OPEN_JOIN_RATE_LIMIT_PER_HOUR: ${OPEN_JOIN_RATE_LIMIT_PER_HOUR:-20}
+      SKILLS_DIR: /skills
       AUTO_CREATE_TABLES: "false"
       UPLOAD_DIR: /data/uploads
     ports:
       - "${PLATFORM_PORT:-18000}:8000"
     volumes:
       - uploads_data:/data/uploads
+      - ./skills:/skills:ro
     depends_on:
       postgres:
         condition: service_healthy

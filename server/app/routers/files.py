@@ -14,6 +14,9 @@ from app.services import files as file_service
 router = APIRouter(prefix="/files", tags=["files"])
 
 
+CHUNK_SIZE = 64 * 1024
+
+
 @router.post("", response_model=FileUploadResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/upload", response_model=FileUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_file(
@@ -21,7 +24,22 @@ async def upload_file(
     agent: Agent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ) -> FileUploadResponse:
-    content = await file.read()
+    # Stream-read in chunks so oversized payloads abort immediately without exhausting RAM
+    chunks: list[bytes] = []
+    total = 0
+    max_bytes = settings.upload_max_bytes
+    while True:
+        chunk = await file.read(CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"File exceeds max size of {max_bytes} bytes",
+            )
+        chunks.append(chunk)
+    content = b"".join(chunks)
     try:
         rec = file_service.save_upload(
             db,
@@ -57,7 +75,18 @@ def download_file(
     rec = db.get(FileAttachment, file_id)
     if rec is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found or expired")
-    path = Path(rec.storage_path)
-    if not path.exists():
+    upload_root = Path(settings.upload_dir).resolve()
+    path = Path(rec.storage_path).resolve()
+    try:
+        path.relative_to(upload_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File payload unavailable") from exc
+    if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File payload missing")
-    return FileResponse(path=str(path), filename=rec.filename, media_type=rec.content_type)
+    return FileResponse(
+        path=str(path),
+        filename=rec.filename,
+        media_type="application/octet-stream",
+        content_disposition_type="attachment",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )

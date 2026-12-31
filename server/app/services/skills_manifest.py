@@ -41,6 +41,7 @@ def build_skills_manifest() -> dict[str, Any]:
                     "path": rel,
                     "url": f"{base}/skills/{rel}",
                     "sha256": sha[:12],
+                    "sha256_full": sha,
                     "size": len(raw),
                 }
             )

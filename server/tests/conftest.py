@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 from app.config import settings
 from app.database import Base, get_db
 from app.main import app
+from app.services.ratelimit import reset_memory_limits
 
 
 @pytest.fixture()
@@ -34,6 +35,7 @@ def client(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> Generator[Te
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
+    reset_memory_limits()
     monkeypatch.setattr(settings, "auto_create_tables", False)
     monkeypatch.setattr(settings, "enable_lease_reaper", False)
     app.dependency_overrides[get_db] = _override_get_db

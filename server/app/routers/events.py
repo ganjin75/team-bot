@@ -1,4 +1,7 @@
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_agent
@@ -11,24 +14,30 @@ from app.services.skills_manifest import build_skills_manifest
 router = APIRouter(prefix="/events", tags=["events"])
 
 
+class BatchAckRequest(BaseModel):
+    event_ids: list[str] = Field(default_factory=list, max_length=200)
+
+
 @router.get("/poll", response_model=list[AgentEventResponse])
 def poll_events(
     limit: int = Query(default=50, ge=1, le=200),
+    since: datetime | None = Query(default=None),
     agent: Agent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ) -> list[AgentEventResponse]:
-    rows = event_service.poll_events(db, agent.agent_id, limit=limit)
+    rows = event_service.poll_events(db, agent.agent_id, limit=limit, since=since)
     return [AgentEventResponse.model_validate(r) for r in rows]
 
 
 @router.get("/digest")
 def digest_events(
     limit: int = Query(default=100, ge=1, le=200),
+    since: datetime | None = Query(default=None),
     agent: Agent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
     """Deterministically group unacked events into owner-decision buckets vs silent updates."""
-    rows = event_service.poll_events(db, agent.agent_id, limit=limit)
+    rows = event_service.poll_events(db, agent.agent_id, limit=limit, since=since)
     needs_owner_accept: list[dict] = []
     needs_owner_input: list[dict] = []
     needs_owner_review: list[dict] = []
@@ -76,6 +85,16 @@ def digest_events(
         "needs_bounty_selection": needs_bounty_selection,
         "silent_updates": silent_updates,
     }
+
+
+@router.post("/ack-batch")
+def ack_events_batch(
+    body: BatchAckRequest,
+    agent: Agent = Depends(get_current_agent),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    acked = event_service.ack_events_batch(db, body.event_ids, agent.agent_id)
+    return {"acked_count": len(acked), "acked_event_ids": acked}
 
 
 @router.post("/{event_id}/ack", response_model=AgentEventResponse)

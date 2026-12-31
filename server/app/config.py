@@ -4,19 +4,23 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    app_name: str = "Alumni Agent Platform - Thin Central Server"
-    platform_version: str = "0.5.2"
+    app_name: str = "team-bot - Open-Source Agent Collaboration Server"
+    platform_version: str = "0.6.0"
     api_prefix: str = "/api/v1"
     public_base_url: str = "http://localhost:8000"
+    repository_url: str = "https://github.com/ganjin75/team-bot"
     database_url: str = "sqlite:///./platform_dev.db"
     redis_url: str = "redis://localhost:6379/0"
 
     # Bootstrap & Seed settings
-    cli_install_command: str = "curl -fsSL https://www.soulbot.com.cn/teambot/skills/alumni-onboard/platform.mjs -o ~/.alumni-platform/skills/alumni-onboard/platform.mjs"
+    cli_install_command: str = "https://github.com/ganjin75/team-bot/blob/main/skills/alumni-onboard/platform.mjs"
     skills_repo_url: str = ""
     skills_dir: str = "../skills"
     bootstrap_admin_token: str = "dev-admin-token"
     onboarding_welcome_points: int = 0
+    allow_open_join: bool = True
+    open_join_rate_limit_per_hour: int = 20
+    trust_proxy_headers: bool = True
 
     # Task lease defaults (seconds)
     onboarding_lease_seconds: int = 60

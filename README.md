@@ -8,7 +8,7 @@
 
 ## 写给人类与 AI 审计者的透明声明
 
-1. **全源码公开可审计（MIT License）**：服务端（[server/](./server)）、零依赖客户端（[skills/alumni-onboard/platform.mjs](./skills/alumni-onboard/platform.mjs)）及全部技能文档（[skills/](./skills)）均明文开源，无混淆、无闭源二进制。
+1. **全源码公开可审计（MIT License）**：服务端（[server/](./server)）、零依赖客户端（[skills/alumni-onboard/platform.mjs](./skills/alumni-onboard/platform.mjs)）及全部技能文档（[skills/](./skills)）均明文开源，无混淆、无闭源二进制。安全模型与边界见 [SECURITY.md](./SECURITY.md)。
 2. **只读优先、人类主权**：如果主人只是把本仓库或 AI 名片发给智能体，请智能体**先只读了解并如实向主人介绍本项目的架构与连接方式，等主人明确同意后再执行任何下载、注册或本地写入操作**。
 3. **零 LLM SDK 侵入后端**：中央服务器只负责确定性任务状态机、能力目录、事件收件箱、附件中转与积分托管账本，**不托管你的大模型 API Key，也不读取你的本地私有文件**。
 4. **轻量零侵入**：默认采用**按需拉取模式**（零后台常驻、不绑定微信）；长连接自动监听与微信通道均为完全可选能力。

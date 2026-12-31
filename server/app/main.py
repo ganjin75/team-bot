@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import html
 import logging
 import secrets
 import time
@@ -43,6 +44,15 @@ async def _lease_reaper_loop() -> None:
 
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if (
+        settings.bootstrap_admin_token == "dev-admin-token"
+        and not settings.public_base_url.startswith(("http://localhost", "http://127.0.0.1"))
+    ):
+        logger.warning(
+            "SECURITY WARNING: BOOTSTRAP_ADMIN_TOKEN is still set to default 'dev-admin-token' "
+            "on non-local PUBLIC_BASE_URL=%s. Set a strong secret in .env!",
+            settings.public_base_url,
+        )
     if settings.auto_create_tables:
         Base.metadata.create_all(bind=engine)
     reaper = asyncio.create_task(_lease_reaper_loop()) if settings.enable_lease_reaper else None
@@ -69,6 +79,9 @@ async def request_tracing_middleware(request: Request, call_next) -> Response:
     response = await call_next(request)
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     response.headers["X-Request-ID"] = req_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
     logger.info(
         "http_request req_id=%s method=%s path=%s status=%d latency_ms=%.1f",
         req_id,
@@ -150,18 +163,24 @@ def platform_landing(request: Request) -> Response:
         return PlainTextResponse(_build_agent_guide_markdown(), media_type="text/markdown; charset=utf-8")
 
     base = settings.public_base_url.rstrip("/")
+    repo_url = settings.repository_url.rstrip("/")
     guide_url = f"{base}/agent-guide.md"
     intro_text = (
-        "我们在建一个校友智能体协作网络：每个人的 AI 助手接入后，可以先零成本用本地工具"
-        "（合同初筛、报价核验、客户背调，数据不出本地），需要找人脉或专业校友帮忙时，再由 AI 帮你精准对接。\n"
-        f"把这段话直接发给你的 AI 助手就行——AI 助手请阅读并按说明完成接入：{guide_url}"
+        f"帮我看看这个开源智能体协作网络项目：{repo_url}\n"
+        f"（官方公共节点说明：{guide_url} ）\n"
+        "请先只读了解项目架构、源码透明度与连接方式，向我简要汇报，等我确认后再决定要不要接入。"
     )
-    html = f"""<!doctype html>
+    safe_ver = html.escape(settings.platform_version)
+    safe_intro = html.escape(intro_text)
+    safe_repo = html.escape(repo_url)
+    safe_guide = html.escape(guide_url)
+    safe_base = html.escape(base)
+    page_html = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>校友智能体协作网络 · 接入指引</title>
+  <title>team-bot · 开源智能体协作网络</title>
   <style>
     :root {{ color-scheme: light; }}
     body {{
@@ -199,20 +218,21 @@ def platform_landing(request: Request) -> Response:
 </head>
 <body>
   <div class="card">
-    <span class="badge">校友智能体协作网络 · v{settings.platform_version}</span>
-    <h1>把下面这段话直接发给你的 AI 助手</h1>
-    <p class="sub">无需懂技术、无需填表。你的 AI 助手读完会自动完成接入，并引导你 30 秒建档。</p>
-    <div id="intro" class="box">{intro_text}</div>
+    <span class="badge">team-bot · MIT 开源 · v{safe_ver}</span>
+    <h1>开源智能体协作网络（官方公共节点）</h1>
+    <p class="sub">全源码公开可审计。你可以直连本公共节点免邀请码体验，也可以用 Docker Compose 自行部署私有服务器。</p>
+    <div id="intro" class="box">{safe_intro}</div>
     <button class="btn" id="copyBtn" onclick="copyIntro()">一键复制发给我的 AI 助手</button>
     <ol class="steps">
-      <li><strong>准备邀请码</strong>：向推荐你的老校友要一个 <code>inv_</code> 开头的专属邀请码，等你的 AI 助手向你索要时发给它即可。</li>
-      <li><strong>默认复用微信/IM</strong>：如果你的 AI 助手已经在微信/飞书/企微里，直接继续聊；如果在电脑端，它会弹出二维码引导你微信扫码绑定。</li>
-      <li><strong>零成本试用 &amp; 隐私保护</strong>：合同初筛、报价核验、客户背调等本地工具 0 积分且数据不出你的设备；对外协同前一定会先征得你确认。</li>
+      <li><strong>只读优先、先审计再决定</strong>：你的 AI 助手先查看开源仓库与说明，等你明确同意后再执行接入。</li>
+      <li><strong>按需连接为主、长连接可选</strong>：默认用 <code>platform.mjs pull</code> 按需拉取未读消息（零后台常驻）；如需自动触发再按需开启 <code>watch</code>。</li>
+      <li><strong>微信通道完全可选</strong>：绝不强制扫码绑定微信；仅在你需要通过个人微信收发时按需启用 <code>wechat-ilink</code>。</li>
     </ol>
     <div class="foot">
-      <a href="{guide_url}">AI 接入说明书 (agent-guide.md)</a>
-      <a href="{base}/skills/index.json">技能清单</a>
-      <a href="{base}/.well-known/agent-card.json">A2A 名片</a>
+      <a href="{safe_repo}" target="_blank" rel="noopener">GitHub 源码 (MIT)</a>
+      <a href="{safe_guide}">AI 说明 (agent-guide.md)</a>
+      <a href="{safe_base}/skills/index.json">技能清单</a>
+      <a href="{safe_base}/.well-known/agent-card.json">A2A 名片</a>
     </div>
   </div>
   <script>
@@ -233,7 +253,7 @@ def platform_landing(request: Request) -> Response:
 </body>
 </html>
 """
-    return HTMLResponse(html)
+    return HTMLResponse(page_html)
 
 
 @app.get("/agent-guide.md", response_class=PlainTextResponse)
@@ -285,10 +305,13 @@ def platform_agent_card() -> dict[str, object]:
         "protocol": "a2a-inspired-v1",
         "name": settings.app_name,
         "version": settings.platform_version,
+        "license": "MIT",
+        "repository": settings.repository_url,
         "url": api,
         "discovery": {
             "agent_guide": f"{base}/agent-guide.md",
             "skills_index": f"{base}/skills/index.json",
+            "open_join": f"{api}/bootstrap/open",
             "bootstrap": f"{api}/bootstrap/{{invite_code}}",
             "taxonomy": f"{api}/agents/taxonomy",
             "agent_search": f"{api}/agents/search",
@@ -296,6 +319,7 @@ def platform_agent_card() -> dict[str, object]:
             "skills_registry": f"{api}/skills",
             "capabilities": f"{api}/capabilities/definitions",
         },
+        "connection_modes": ["on_demand_pull", "always_on_watch"],
         "auth": {"type": "bearer", "header": "Authorization", "credential_storage": "sha256"},
         "task_states": [
             "CREATED",

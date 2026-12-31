@@ -11,7 +11,8 @@ PUBLIC_BASE="${TEAMBOT_PUBLIC_BASE:-https://www.soulbot.com.cn/teambot}"
 echo "=== 1. Pre-flight syntax & unit tests ==="
 node --check "${ROOT_DIR}/skills/alumni-onboard/platform.mjs"
 node --check "${ROOT_DIR}/skills/wechat-ilink/ilink.mjs"
-(cd "${ROOT_DIR}/server" && PYTHONPATH=../seed-agent .venv/bin/pytest -q)
+(cd "${ROOT_DIR}/server" && PYTHONPATH=../seed-agent .venv/bin/pytest -q tests ../seed-agent/tests)
+(cd "${ROOT_DIR}/cli" && npm test)
 
 echo "=== 2. Sync repository to ${REMOTE_HOST}:${REMOTE_DIR} ==="
 rsync -az --delete \
@@ -41,7 +42,20 @@ sleep 2
 systemctl is-active teambot-server teambot-onboarding teambot-routing
 "
 
-echo "=== 4. Live HTTPS verification ==="
-curl -fsS "${PUBLIC_BASE}/health" && echo ""
-curl -fsS "${PUBLIC_BASE}/api/v1/version" && echo ""
+echo "=== 4. Live HTTPS verification (with startup retry) ==="
+HEALTH_OK=0
+for attempt in $(seq 1 15); do
+  if HEALTH_OUT="$(curl -fsS "${PUBLIC_BASE}/health" 2>/dev/null)"; then
+    echo "${HEALTH_OUT}"
+    HEALTH_OK=1
+    break
+  fi
+  sleep 1
+done
+if [ "${HEALTH_OK}" -ne 1 ]; then
+  echo "ERROR: ${PUBLIC_BASE}/health failed after 15s" >&2
+  exit 1
+fi
+VERSION_OUT="$(curl -fsS "${PUBLIC_BASE}/api/v1/version")"
+echo "${VERSION_OUT}"
 echo "DEPLOY_PROD_OK"

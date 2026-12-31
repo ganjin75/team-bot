@@ -47,7 +47,7 @@ import sys, json
 d = json.load(sys.stdin)
 m = d['manifest']
 ids = {s['skill_id'] for s in m.get('starter_skills', [])}
-assert {'alumni-platform', 'onboard-interview', 'first-task-guide', 'market-intel-grading', 'skl_customer_brief', 'skl_quote_compare'}.issubset(ids), ids
+assert {'alumni-onboard', 'alumni-platform', 'wechat-ilink'}.issubset(ids), ids
 assert len(m.get('onboarding_prompts', [])) >= 2, m
 print(m['agent_id'])
 ")
@@ -142,12 +142,25 @@ $CLI --config "${TMP_DIR}/provider.json" points withdraw --amount 20 --note "季
 $CLI --config "${TMP_DIR}/demand.json" points balance | python3 -c "import sys,json; assert json.load(sys.stdin)['available_balance']==150; print('Demand final balance verified: 150')"
 $CLI --config "${TMP_DIR}/provider.json" points balance | python3 -c "import sys,json; assert json.load(sys.stdin)['available_balance']==30; print('Provider final balance verified: 30')"
 
-echo "=== 8. Local Open-Source Skill Execution ==="
-python3 "${ROOT_DIR}/skills/contract-check/check_contract.py" "${TMP_DIR}/downloaded.txt" | python3 -c "import sys,json; d=json.load(sys.stdin); assert len(d['findings'])==2; print('Local skill findings verified:', len(d['findings']))"
-printf "华东某新客户\n账期90天，要求先货后款垫资，此前有一次诉讼传闻。\n" > "${TMP_DIR}/customer.txt"
-python3 "${ROOT_DIR}/skills/customer-brief/build_brief.py" "${TMP_DIR}/customer.txt" | python3 -c "import sys,json; d=json.load(sys.stdin); assert len(d['risk_flags'])>=2 and len(d['first_meeting_questions'])==3; print('customer-brief skill verified:', len(d['risk_flags']))"
-printf "item,vendor,unit_price,qty,lead_days\n铝件A,甲厂,100,10,7\n铝件A,乙厂,105,10,5\n铝件A,丙厂,140,10,5\n" > "${TMP_DIR}/quotes.csv"
-python3 "${ROOT_DIR}/skills/quote-compare/compare_quotes.py" "${TMP_DIR}/quotes.csv" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['best_split_total']==1000.0 and len(d['outliers'])==1; print('quote-compare skill verified:', d['best_split_total'])"
+echo "=== 8. Open Self-Onboarding (no invite code) & Zero-Dep platform.mjs pull/status ==="
+ALUMNI_PLATFORM_HOME="${TMP_DIR}/open-home" node "${ROOT_DIR}/skills/alumni-onboard/platform.mjs" join --endpoint "${ENDPOINT}" --referrer "${PROVIDER_ID}" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['manifest']['invite_code'] == 'open' and d['manifest']['referrer_id'] == '${PROVIDER_ID}', d
+print('Open self-onboarding via platform.mjs join verified:', d['manifest']['agent_id'])
+"
+ALUMNI_PLATFORM_HOME="${TMP_DIR}/open-home" node "${ROOT_DIR}/skills/alumni-onboard/platform.mjs" status | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['configured'] is True and d['server_health']['status'] == 'ok', d
+print('platform.mjs status verified')
+"
+ALUMNI_PLATFORM_HOME="${TMP_DIR}/open-home" node "${ROOT_DIR}/skills/alumni-onboard/platform.mjs" pull | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+assert d['mode'] == 'on_demand_pull' and 'total_unacked' in d, d
+print('platform.mjs pull verified')
+"
 
 echo "=== 9. M5: Capability Registry, Probe Verification, Auto-Dispatch & Reject Re-dispatch ==="
 INV_C=$($CLI --config "${TMP_DIR}/seed.json" invite create | python3 -c "import sys,json; print(json.load(sys.stdin)['code'])")
@@ -212,7 +225,7 @@ import sys, json
 d = json.load(sys.stdin)
 rep = d.get('skills_install_report', [])
 installed = {r['skill_id'] for r in rep if r.get('installed')}
-assert {'alumni-platform', 'onboard-interview', 'first-task-guide', 'market-intel-grading'}.issubset(installed), rep
+assert {'alumni-onboard', 'alumni-platform'}.issubset(installed), rep
 print('Bootstrap auto-install base skills verified:', sorted(installed))
 "
 $CLI --config "${TMP_DIR}/newbie.json" doctor --skills-dir "${TMP_DIR}/boot-skills" | python3 -c "
@@ -220,7 +233,7 @@ import sys, json
 d = json.load(sys.stdin)
 assert d['ready_for_platform'] is True and d['ready_for_local_skills'] is True, d
 assert d['server_health']['db'] is True and d['server_health']['redis'] is True, d
-assert {'alumni-platform', 'onboard-interview', 'first-task-guide', 'market-intel-grading'}.issubset(set(d['installed_skills'])), d
+assert {'alumni-onboard', 'alumni-platform'}.issubset(set(d['installed_skills'])), d
 print('Doctor probe verified:', d['installed_skills'])
 "
 

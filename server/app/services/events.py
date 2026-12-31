@@ -28,14 +28,37 @@ def emit_event(
     return event
 
 
-def poll_events(db: Session, agent_id: str, limit: int = 50) -> list[AgentEvent]:
-    stmt = (
-        select(AgentEvent)
-        .where(AgentEvent.agent_id == agent_id, AgentEvent.acked_at.is_(None))
-        .order_by(AgentEvent.created_at.asc())
-        .limit(limit)
-    )
+def poll_events(
+    db: Session,
+    agent_id: str,
+    limit: int = 50,
+    since: datetime | None = None,
+) -> list[AgentEvent]:
+    stmt = select(AgentEvent).where(AgentEvent.agent_id == agent_id, AgentEvent.acked_at.is_(None))
+    if since is not None:
+        stmt = stmt.where(AgentEvent.created_at >= since)
+    stmt = stmt.order_by(AgentEvent.created_at.asc()).limit(limit)
     return list(db.scalars(stmt).all())
+
+
+def ack_events_batch(db: Session, event_ids: list[str], agent_id: str) -> list[str]:
+    if not event_ids:
+        return []
+    rows = db.scalars(
+        select(AgentEvent).where(
+            AgentEvent.agent_id == agent_id,
+            AgentEvent.event_id.in_(event_ids),
+            AgentEvent.acked_at.is_(None),
+        )
+    ).all()
+    now = utcnow()
+    acked: list[str] = []
+    for row in rows:
+        row.acked_at = now
+        acked.append(row.event_id)
+    if acked:
+        db.commit()
+    return acked
 
 
 def ack_event(db: Session, event_id: str, agent_id: str) -> AgentEvent | None:

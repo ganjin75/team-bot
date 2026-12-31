@@ -7,8 +7,14 @@ from app.config import settings
 
 
 def _make_engine(database_url: str):
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    return create_engine(database_url, connect_args=connect_args, future=True)
+    is_sqlite = database_url.startswith("sqlite")
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    return create_engine(
+        database_url,
+        connect_args=connect_args,
+        pool_pre_ping=not is_sqlite,
+        future=True,
+    )
 
 
 engine = _make_engine(settings.database_url)

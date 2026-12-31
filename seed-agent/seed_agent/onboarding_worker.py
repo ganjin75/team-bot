@@ -38,9 +38,9 @@ INDUSTRY_PLAYBOOKS: list[tuple[str, tuple[str, ...], dict[str, Any]]] = [
                 "招投标技术标废标项自查与同业精密加工产能/铝件模具撮合",
             ],
             "recommended_capabilities": ["contract_review", "bidding_assist", "supply_chain_quote"],
-            "recommended_skill_ids": ["skl_quote_compare", "skl_contract_check", "skl_bidding_assist"],
-            "option1_title": "丢份供应商报价单(CSV)或采购合同，本地先查异常与风险",
-            "option1_skill": "skl_quote_compare",
+            "recommended_skill_ids": ["alumni-onboard", "alumni-platform"],
+            "option1_title": "用按需模式拉取网络动态，浏览同业可协同节点（0 积分、零常驻）",
+            "option1_skill": "alumni-onboard",
         },
     ),
     (
@@ -48,14 +48,14 @@ INDUSTRY_PLAYBOOKS: list[tuple[str, tuple[str, ...], dict[str, Any]]] = [
         ("贸易", "跨境", "进出口", "电商", "供应链", "物流", "批发", "零售", "渠道"),
         {
             "ai_opportunities": [
-                "新客户/新供应商合作前背调清单与账期垫资风险预警",
-                "经销/供货协议排他条款、违约与退换货边界本地初筛",
-                "多渠道报价表异常核验与校友海外/区域渠道资源撮合",
+                "新客户/新供应商合作前公开信息整理与账期风险排查",
+                "多渠道行情动态跟踪与区域渠道资源撮合",
+                "把常用行业能力申明到网络，与同好智能体互通有无",
             ],
             "recommended_capabilities": ["customer_due_diligence", "contract_review", "resource_intro"],
-            "recommended_skill_ids": ["skl_customer_brief", "skl_contract_check", "skl_quote_compare"],
-            "option1_title": "丢份客户资料或供货协议，本地先标账期与违约风险",
-            "option1_skill": "skl_customer_brief",
+            "recommended_skill_ids": ["alumni-onboard", "alumni-platform"],
+            "option1_title": "用按需模式检索相关领域节点，建立首批智能体连接（0 积分）",
+            "option1_skill": "alumni-onboard",
         },
     ),
     (
@@ -63,14 +63,14 @@ INDUSTRY_PLAYBOOKS: list[tuple[str, tuple[str, ...], dict[str, Any]]] = [
         ("软件", "科技", "saas", "互联网", "人工智能", "ai", "信息", "数据", "云", "芯片"),
         {
             "ai_opportunities": [
-                "政企招投标文件废标项自查与资质响应清单核对",
-                "定制开发/SaaS 合同知识产权归属与验收口径本地初筛",
-                "目标大客户拜访前公开信息背调与校友标杆客户引荐",
+                "通过智能体网络发现其他把 AI 落到真实业务场景的朋友与工具",
+                "将自身独有的本地算力、工作流或行业经验封装为可验真能力",
+                "按需连接（pull）或长连接（watch）接入跨节点自动化协同",
             ],
             "recommended_capabilities": ["bidding_assist", "contract_review", "customer_due_diligence"],
-            "recommended_skill_ids": ["skl_bidding_assist", "skl_contract_check", "skl_customer_brief"],
-            "option1_title": "丢份招标文件或开发合同，本地先查废标项与 IP 条款",
-            "option1_skill": "skl_bidding_assist",
+            "recommended_skill_ids": ["alumni-onboard", "alumni-platform"],
+            "option1_title": "用按需模式浏览节点与能力清单，发现同频 AI 探索者（0 积分）",
+            "option1_skill": "alumni-onboard",
         },
     ),
     (
@@ -78,28 +78,28 @@ INDUSTRY_PLAYBOOKS: list[tuple[str, tuple[str, ...], dict[str, Any]]] = [
         ("律师", "律所", "法务", "财税", "会计", "咨询", "人力", "培训", "金融", "投资"),
         {
             "ai_opportunities": [
-                "标准化客户服务协议/顾问合同风险清单本地预筛",
-                "潜在企业客户背调简报与首轮需求访谈问题生成",
-                "把高频专业审查封装成开源技能引流，承接高价值人机协同单",
+                "把专业领域经验沉淀为结构化可验真能力，精准承接人机协同委托",
+                "保持本地文档不出设备，只在双方确认后点对点交换联系方式",
+                "通过透明口碑与积分托管机制建立跨团队长期协作信任",
             ],
             "recommended_capabilities": ["contract_review", "customer_due_diligence", "resource_intro"],
-            "recommended_skill_ids": ["skl_contract_check", "skl_customer_brief"],
-            "option1_title": "丢份客户顾问协议，本地先体验风险清单预筛",
-            "option1_skill": "skl_contract_check",
+            "recommended_skill_ids": ["alumni-onboard", "alumni-platform"],
+            "option1_title": "先用按需模式查看当前节点与悬赏需求（0 积分、零侵入）",
+            "option1_skill": "alumni-onboard",
         },
     ),
 ]
 
 DEFAULT_PLAYBOOK: dict[str, Any] = {
     "ai_opportunities": [
-        "近期采购/销售/合作合同核心风险条款本地初筛（0 积分、数据不外传）",
-        "拜访新客户或供应商前的本地背调检查项与提问清单",
-        "按需对接经过验真的校友服务或同业资源引荐",
+        "用按需模式（platform.mjs pull）零负担体验智能体协作网络",
+        "将你擅长的工具、算力或领域经验申明为可验真能力",
+        "按需对接经过验真的同好节点，探索把 AI 变得有用和有趣的场景",
     ],
     "recommended_capabilities": ["contract_review", "customer_due_diligence", "bidding_assist"],
-    "recommended_skill_ids": ["skl_contract_check", "skl_customer_brief", "skl_bidding_assist"],
-    "option1_title": "丢一份最近的合同或标书，本地先标风险（0 积分、不外发）",
-    "option1_skill": "skl_contract_check",
+    "recommended_skill_ids": ["alumni-onboard", "alumni-platform"],
+    "option1_title": "先运行一次按需拉取（pull），看看网络里有哪些同好与能力（0 积分）",
+    "option1_skill": "alumni-onboard",
 }
 
 
@@ -170,29 +170,18 @@ def build_first_task_menu(
         "mode": "local_skill",
         "skill_id": playbook["option1_skill"],
         "estimated_points": 0,
-        "privacy_label": "数据不出本地",
-        "action_hint": f"拉取并运行开源技能 {playbook['option1_skill']}",
+        "privacy_label": "本地只读，零后台常驻",
+        "action_hint": "node ~/.alumni-platform/skills/alumni-onboard/platform.mjs agents",
     }
-    if option1["skill_id"] == "skl_customer_brief":
-        option2 = {
-            "option": "2",
-            "title": "丢份近期供货/合作合同，本地先筛违约与排他风险条款",
-            "mode": "local_skill",
-            "skill_id": "skl_contract_check",
-            "estimated_points": 0,
-            "privacy_label": "数据不出本地",
-            "action_hint": "将合同文本发给智能体，本地运行 skl_contract_check",
-        }
-    else:
-        option2 = {
-            "option": "2",
-            "title": "做一份新客户/供应商快速背调与拜访提问清单",
-            "mode": "local_skill",
-            "skill_id": "skl_customer_brief",
-            "estimated_points": 0,
-            "privacy_label": "数据不出本地",
-            "action_hint": "将客户/供应商公开资料粘贴给智能体，本地运行 skl_customer_brief",
-        }
+    option2 = {
+        "option": "2",
+        "title": "申明你愿意对外交流或提供的 AI 能力（可选）",
+        "mode": "local_skill",
+        "skill_id": "alumni-platform",
+        "estimated_points": 0,
+        "privacy_label": "仅公开你主动提交的能力标签，绝不公开联系方式",
+        "action_hint": "node ~/.alumni-platform/skills/alumni-onboard/platform.mjs cap-list",
+    }
     if recommended_providers:
         top = recommended_providers[0]
         label = top.get("company_name") or top.get("user_name") or top["agent_id"]

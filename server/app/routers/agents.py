@@ -176,7 +176,7 @@ def register_agent(
         try:
             validate_payload("onboarding_v1", body.company_profile)
         except SchemaValidationFailed as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     agent.user_name = body.user_name
     agent.company_name = body.company_name
